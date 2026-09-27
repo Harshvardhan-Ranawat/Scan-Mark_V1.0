@@ -1,24 +1,51 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { Button } from "@/components/ui/button";
+import { QrCode, Clock, Download } from "lucide-react";
 
-// No head() here: the home route inherits title/description/og/twitter from
-// __root.tsx, and ships no og:image so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
 export const Route = createFileRoute("/")({
-  component: Index,
+  head: () => ({
+    meta: [
+      { title: "ScanMark — QR Attendance for Classrooms" },
+      { name: "description", content: "Take class attendance with a QR code that refreshes every 10 seconds. Live list and Excel export." },
+      { property: "og:title", content: "ScanMark — QR Attendance for Classrooms" },
+      { property: "og:description", content: "Dynamic QR attendance with automatic day, date and time stamps." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+  }),
+  component: Home,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
-function Index() {
+function Home() {
+  const features = [
+    { icon: QrCode, t: "Rotating QR", d: "A new code every 10 seconds, so shared photos stop working." },
+    { icon: Clock, t: "Auto timestamp", d: "Day, date and exact time recorded on every check-in." },
+    { icon: Download, t: "Excel export", d: "Download attendance per subject and class as a CSV file." },
+  ];
   return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
+    <main className="min-h-screen bg-background">
+      <header className="mx-auto flex max-w-5xl items-center justify-between px-6 py-5">
+        <span className="font-display text-xl font-bold">ScanMark</span>
+        <Button asChild variant="outline"><Link to="/auth">Teacher sign in</Link></Button>
+      </header>
+      <section className="mx-auto max-w-5xl px-6 pb-20 pt-16">
+        <h1 className="font-display max-w-3xl text-5xl font-bold leading-tight md:text-6xl">
+          Attendance in the time it takes to <span className="text-primary">scan</span>.
+        </h1>
+        <p className="mt-6 max-w-xl text-lg text-muted-foreground">
+          Project a live QR code for your subject. Students scan, enter their enrollment number and name, and they're marked present — instantly.
+        </p>
+        <Button asChild size="lg" className="mt-8"><Link to="/auth">Get started</Link></Button>
+        <div className="mt-20 grid gap-6 md:grid-cols-3">
+          {features.map((f) => (
+            <div key={f.t} className="rounded-xl border bg-card p-6">
+              <f.icon className="h-6 w-6 text-primary" />
+              <h3 className="mt-4 font-semibold">{f.t}</h3>
+              <p className="mt-2 text-sm text-muted-foreground">{f.d}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+    </main>
   );
 }
