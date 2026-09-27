@@ -14,13 +14,137 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      attendance: {
+        Row: {
+          enrollment_no: string
+          id: string
+          marked_at: string
+          session_id: string
+          student_name: string
+          subject_id: string
+          teacher_id: string
+        }
+        Insert: {
+          enrollment_no: string
+          id?: string
+          marked_at?: string
+          session_id: string
+          student_name: string
+          subject_id: string
+          teacher_id: string
+        }
+        Update: {
+          enrollment_no?: string
+          id?: string
+          marked_at?: string
+          session_id?: string
+          student_name?: string
+          subject_id?: string
+          teacher_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "attendance_session_id_fkey"
+            columns: ["session_id"]
+            isOneToOne: false
+            referencedRelation: "sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "attendance_subject_id_fkey"
+            columns: ["subject_id"]
+            isOneToOne: false
+            referencedRelation: "subjects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      sessions: {
+        Row: {
+          active: boolean
+          created_at: string
+          id: string
+          secret: string
+          subject_id: string
+          teacher_id: string
+        }
+        Insert: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          secret?: string
+          subject_id: string
+          teacher_id?: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          secret?: string
+          subject_id?: string
+          teacher_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sessions_subject_id_fkey"
+            columns: ["subject_id"]
+            isOneToOne: false
+            referencedRelation: "subjects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      subjects: {
+        Row: {
+          code: string | null
+          created_at: string
+          id: string
+          name: string
+          teacher_id: string
+        }
+        Insert: {
+          code?: string | null
+          created_at?: string
+          id?: string
+          name: string
+          teacher_id?: string
+        }
+        Update: {
+          code?: string | null
+          created_at?: string
+          id?: string
+          name?: string
+          teacher_id?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      _token_for: {
+        Args: { _secret: string; _sid: string; _win: number }
+        Returns: string
+      }
+      current_qr_token: { Args: { _session_id: string }; Returns: string }
+      mark_attendance: {
+        Args: {
+          _enrollment: string
+          _name: string
+          _session_id: string
+          _token: string
+        }
+        Returns: string
+      }
+      session_info: {
+        Args: { _session_id: string }
+        Returns: {
+          active: boolean
+          subject_code: string
+          subject_name: string
+        }[]
+      }
     }
     Enums: {
       [_ in never]: never
