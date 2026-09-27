@@ -127,6 +127,10 @@ export type Database = {
         Args: { _secret: string; _sid: string; _win: number }
         Returns: string
       }
+      claim_attendance: {
+        Args: { _session_id: string; _token: string }
+        Returns: string
+      }
       current_qr_token: { Args: { _session_id: string }; Returns: string }
       mark_attendance: {
         Args: {
