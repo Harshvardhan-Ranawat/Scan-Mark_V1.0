@@ -51,7 +51,7 @@ function Attend() {
     setBusy(true); setErr(null);
     const { data, error } = await supabase.rpc("mark_attendance", { _session_id: sessionId, _token: claim ?? "", _enrollment: enr, _name: name });
     setBusy(false);
-    if (error) return setErr(error.message);
+    if (error) { setErr(error.message); return; }
     setDone(data as string);
   }
 

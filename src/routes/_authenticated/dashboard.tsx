@@ -41,7 +41,7 @@ function Dashboard() {
   async function addSubject(e: React.FormEvent) {
     e.preventDefault();
     const { error } = await supabase.from("subjects").insert({ name: name.trim(), code: code.trim() || null });
-    if (error) return toast.error(error.message);
+    if (error) { toast.error(error.message); return; }
     setName(""); setCode("");
     qc.invalidateQueries({ queryKey: ["subjects"] });
   }
@@ -52,7 +52,7 @@ function Dashboard() {
   }
   async function start(subjectId: string) {
     const { data, error } = await supabase.from("sessions").insert({ subject_id: subjectId }).select("id").single();
-    if (error) return toast.error(error.message);
+    if (error) { toast.error(error.message); return; }
     nav({ to: "/session/$id", params: { id: data.id } });
   }
   async function exportSession(id: string, subject: string, created: string) {
