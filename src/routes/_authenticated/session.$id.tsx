@@ -71,7 +71,9 @@ function SessionPage() {
     load();
   }
 
-  const url = token ? `${window.location.origin}/attend/${id}?t=${token}` : "";
+  // QR must point at the public published URL — the preview URL requires a Lovable login
+  const PUBLIC_ORIGIN = "https://project--516edad0-8f4f-4e3d-b980-598369b90b69.lovable.app";
+  const url = token ? `${PUBLIC_ORIGIN}/attend/${id}?t=${token}` : "";
 
   return (
     <main className="min-h-screen bg-background">
