@@ -36,11 +36,12 @@ function AuthPage() {
       if (error) { toast.error(error.message); return; }
       nav({ to: "/dashboard" });
     } else {
-      const { error } = await supabase.auth.signUp({
+      const { data, error } = await supabase.auth.signUp({
         email, password, options: { emailRedirectTo: window.location.origin + "/dashboard" },
       });
       setBusy(false);
       if (error) { toast.error(error.message); return; }
+      if (data.session) { nav({ to: "/dashboard" }); return; }
       toast.success("Check your email to confirm your account.");
       setMode("in");
     }
