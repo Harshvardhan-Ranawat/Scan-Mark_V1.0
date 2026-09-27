@@ -72,7 +72,7 @@ function SessionPage() {
   }
 
   // QR must point at the public published URL — the preview URL requires a Lovable login
-  const PUBLIC_ORIGIN = "https://project--516edad0-8f4f-4e3d-b980-598369b90b69.lovable.app";
+  const PUBLIC_ORIGIN = "https://build-your-dreams-139.lovable.app";
   const url = token ? `${PUBLIC_ORIGIN}/attend/${id}?t=${token}` : "";
 
   return (
