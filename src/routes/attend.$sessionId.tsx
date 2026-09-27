@@ -32,6 +32,7 @@ function Attend() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [claim, setClaim] = useState<string | null>(null);
 
   useEffect(() => {
     supabase.rpc("session_info", { _session_id: sessionId }).then(({ data }) => {
@@ -39,12 +40,16 @@ function Attend() {
       if (r) setSubject({ name: r.subject_name, code: r.subject_code, active: r.active });
       else setErr("Invalid attendance link.");
     });
+    supabase.rpc("claim_attendance", { _session_id: sessionId, _token: t ?? "" }).then(({ data, error }) => {
+      if (error) setErr(error.message);
+      else setClaim(data as string);
+    });
   }, [sessionId]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true); setErr(null);
-    const { data, error } = await supabase.rpc("mark_attendance", { _session_id: sessionId, _token: t ?? "", _enrollment: enr, _name: name });
+    const { data, error } = await supabase.rpc("mark_attendance", { _session_id: sessionId, _token: claim ?? "", _enrollment: enr, _name: name });
     setBusy(false);
     if (error) return setErr(error.message);
     setDone(data as string);
@@ -69,7 +74,7 @@ function Attend() {
             <div className="space-y-2"><Label>Enrollment number</Label><Input required maxLength={40} value={enr} onChange={(e) => setEnr(e.target.value)} autoFocus /></div>
             <div className="space-y-2"><Label>Full name</Label><Input required maxLength={100} value={name} onChange={(e) => setName(e.target.value)} /></div>
             {err && <p className="text-sm text-destructive">{err}</p>}
-            <Button className="w-full" disabled={busy || !subject}>Mark present</Button>
+            <Button className="w-full" disabled={busy || !subject || !claim}>Mark present</Button>
             <p className="text-xs text-muted-foreground">Time, day and date are recorded automatically.</p>
           </form>
         )}
