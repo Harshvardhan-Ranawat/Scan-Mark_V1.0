@@ -88,6 +88,18 @@ function Dashboard() {
     nav({ to: "/auth", replace: true });
   }
 
+  if (roles.isSuccess && roles.data.length === 0) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-background px-4">
+        <div className="max-w-sm rounded-xl border bg-card p-8 text-center">
+          <h1 className="text-xl font-semibold">Awaiting approval</h1>
+          <p className="mt-2 text-sm text-muted-foreground">Your request for a program coordinator or dean account is waiting for the dean's approval. Sign in again once approved.</p>
+          <Button variant="ghost" className="mt-6" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
+        </div>
+      </main>
+    );
+  }
+
   if (roles.isSuccess && !isStaff) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -110,6 +122,7 @@ function Dashboard() {
           <Button variant="ghost" size="sm" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
         </div>
       </header>
+      {isDean && <RoleRequests />}
       {!!awaiting.data?.length && (
         <section className="mx-auto mb-8 max-w-5xl px-6">
           <div className="rounded-xl border border-primary/40 bg-card p-6">
