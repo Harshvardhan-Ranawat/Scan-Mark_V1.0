@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
 import { studentEmail } from "@/lib/student";
+import { getDeviceToken } from "@/lib/device";
+import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -38,6 +40,25 @@ function Checkin() {
   const [verify, setVerify] = useState<boolean | null>(null);
   const [enr, setEnr] = useState("");
   const [pw, setPw] = useState("");
+  const [device, setDevice] = useState<{ verified: boolean; request_status: string | null } | null>(null);
+  const [reason, setReason] = useState("");
+
+  useEffect(() => {
+    if (!signedIn) return;
+    supabase.rpc("device_status", { _device_token: getDeviceToken() }).then(({ data }) => {
+      const d = data as any;
+      if (d?.student) setDevice({ verified: d.verified, request_status: d.request_status });
+    });
+  }, [signedIn]);
+
+  async function requestRebind(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true); setErr(null);
+    const { error } = await supabase.rpc("request_rebind", { _device_token: getDeviceToken(), _ua: navigator.userAgent, _reason: reason });
+    setBusy(false);
+    if (error) { setErr(error.message); return; }
+    setDevice({ verified: false, request_status: "pending" });
+  }
 
   useEffect(() => {
     if (!s) { setErr("Invalid attendance link."); return; }
@@ -63,9 +84,10 @@ function Checkin() {
 
   async function mark() {
     setBusy(true); setErr(null);
-    const { data, error } = await supabase.rpc("check_in", { _session_id: s!, _claim: claim ?? "" });
+    const { data, error } = await supabase.rpc("check_in", { _session_id: s!, _claim: claim ?? "", _device_token: getDeviceToken() });
     setBusy(false);
     if (error) { setErr(error.message); return; }
+    if ((data as any)?.error) { setErr((data as any).error); return; }
     setProof(data as unknown as Proof);
   }
 
@@ -109,8 +131,25 @@ function Checkin() {
             <Button className="w-full" disabled={busy}>Sign in</Button>
             <p className="text-center text-xs text-muted-foreground">First time? <Link to="/activate" search={{ next }} className="underline">Activate your account</Link></p>
           </form>
+        ) : device && !device.verified ? (
+          <div className="mt-6 space-y-4">
+            <p className="text-sm font-medium text-destructive">This device is not verified. Request approval from your program coordinator.</p>
+            {device.request_status === "pending" ? (
+              <p className="text-sm text-muted-foreground">Your request is waiting for approval. Your old phone has been switched off. Reopen this page once it's approved.</p>
+            ) : (
+              <form onSubmit={requestRebind} className="space-y-3">
+                {device.request_status === "rejected" && <p className="text-sm text-muted-foreground">Your last request was rejected.</p>}
+                <Label>Why are you using a new phone?</Label>
+                <Textarea required minLength={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
+                <p className="text-xs text-muted-foreground">Sending this switches off your old phone straight away.</p>
+                {err && <p className="text-sm text-destructive">{err}</p>}
+                <Button className="w-full" disabled={busy}>Request approval</Button>
+              </form>
+            )}
+          </div>
         ) : (
           <div className="mt-8 space-y-4">
+            {device?.request_status === "approved" && <p className="text-sm text-primary">Your new phone has been approved.</p>}
             {err && <p className="text-sm text-destructive">{err}</p>}
             <Button size="lg" className="w-full" disabled={busy || !claim || signedIn !== true} onClick={mark}>Mark present</Button>
             <p className="text-xs text-muted-foreground">Time and date are recorded by the server.</p>
