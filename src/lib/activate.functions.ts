@@ -1,6 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { createHash } from "crypto";
 import { studentEmail } from "./student";
+
+const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 
 export const activateStudent = createServerFn({ method: "POST" })
   .inputValidator((d) =>
@@ -8,6 +11,8 @@ export const activateStudent = createServerFn({ method: "POST" })
       enrollment: z.string().trim().min(1).max(40),
       code: z.string().trim().min(4).max(20),
       password: z.string().min(8).max(72),
+      deviceToken: z.string().min(16).max(128),
+      ua: z.string().max(500),
     }).parse(d),
   )
   .handler(async ({ data }) => {
@@ -26,6 +31,7 @@ export const activateStudent = createServerFn({ method: "POST" })
     const uid = created.user.id;
     await supabaseAdmin.from("user_roles").insert({ user_id: uid, role: "student" });
     await supabaseAdmin.from("students").update({ user_id: uid, activated_at: new Date().toISOString() }).eq("id", st.id);
+    await supabaseAdmin.from("student_devices").insert({ student_id: st.id, token_hash: sha(data.deviceToken), ua_hash: sha(data.ua) });
     await supabaseAdmin.from("student_activation").delete().eq("student_id", st.id);
     return { ok: true as const };
   });

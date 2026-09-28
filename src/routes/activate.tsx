@@ -5,6 +5,7 @@ import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
 import { activateStudent } from "@/lib/activate.functions";
 import { studentEmail } from "@/lib/student";
+import { getDeviceToken } from "@/lib/device";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -39,7 +40,7 @@ function Activate() {
     e.preventDefault();
     setBusy(true); setErr(null);
     try {
-      const r = await activate({ data: { enrollment: enr, code, password: pw } });
+      const r = await activate({ data: { enrollment: enr, code, password: pw, deviceToken: getDeviceToken(), ua: navigator.userAgent } });
       if (!r.ok) { setErr(r.error); return; }
       const { error } = await supabase.auth.signInWithPassword({ email: studentEmail(enr), password: pw });
       if (error) { setErr(error.message); return; }
