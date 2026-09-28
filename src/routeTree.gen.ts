@@ -11,9 +11,11 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
+import { Route as ActivateRouteImport } from './routes/activate'
 import { Route as AuthRouteImport } from './routes/auth'
+import { Route as CheckinRouteImport } from './routes/checkin'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
-import { Route as AttendSessionIdRouteImport } from './routes/attend.$sessionId'
+import { Route as AuthenticatedRosterRouteImport } from './routes/_authenticated/roster'
 import { Route as AuthenticatedSessionIdRouteImport } from './routes/_authenticated/session.$id'
 
 const IndexRoute = IndexRouteImport.update({
@@ -25,9 +27,19 @@ const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ActivateRoute = ActivateRouteImport.update({
+  id: '/activate',
+  path: '/activate',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthRoute = AuthRouteImport.update({
   id: '/auth',
   path: '/auth',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CheckinRoute = CheckinRouteImport.update({
+  id: '/checkin',
+  path: '/checkin',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedDashboardRoute = AuthenticatedDashboardRouteImport.update({
@@ -35,10 +47,10 @@ const AuthenticatedDashboardRoute = AuthenticatedDashboardRouteImport.update({
   path: '/dashboard',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AttendSessionIdRoute = AttendSessionIdRouteImport.update({
-  id: '/attend/$sessionId',
-  path: '/attend/$sessionId',
-  getParentRoute: () => rootRouteImport,
+const AuthenticatedRosterRoute = AuthenticatedRosterRouteImport.update({
+  id: '/roster',
+  path: '/roster',
+  getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedSessionIdRoute = AuthenticatedSessionIdRouteImport.update({
   id: '/session/$id',
@@ -48,48 +60,70 @@ const AuthenticatedSessionIdRoute = AuthenticatedSessionIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/activate': typeof ActivateRoute
   '/auth': typeof AuthRoute
+  '/checkin': typeof CheckinRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
-  '/attend/$sessionId': typeof AttendSessionIdRoute
+  '/roster': typeof AuthenticatedRosterRoute
   '/session/$id': typeof AuthenticatedSessionIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/activate': typeof ActivateRoute
   '/auth': typeof AuthRoute
+  '/checkin': typeof CheckinRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
-  '/attend/$sessionId': typeof AttendSessionIdRoute
+  '/roster': typeof AuthenticatedRosterRoute
   '/session/$id': typeof AuthenticatedSessionIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
+  '/activate': typeof ActivateRoute
   '/auth': typeof AuthRoute
+  '/checkin': typeof CheckinRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
-  '/attend/$sessionId': typeof AttendSessionIdRoute
+  '/_authenticated/roster': typeof AuthenticatedRosterRoute
   '/_authenticated/session/$id': typeof AuthenticatedSessionIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/auth' | '/dashboard' | '/attend/$sessionId' | '/session/$id'
+    | '/'
+    | '/activate'
+    | '/auth'
+    | '/checkin'
+    | '/dashboard'
+    | '/roster'
+    | '/session/$id'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/auth' | '/dashboard' | '/attend/$sessionId' | '/session/$id'
+  to:
+    | '/'
+    | '/activate'
+    | '/auth'
+    | '/checkin'
+    | '/dashboard'
+    | '/roster'
+    | '/session/$id'
   id:
     | '__root__'
     | '/'
     | '/_authenticated'
+    | '/activate'
     | '/auth'
+    | '/checkin'
     | '/_authenticated/dashboard'
-    | '/attend/$sessionId'
+    | '/_authenticated/roster'
     | '/_authenticated/session/$id'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
+  ActivateRoute: typeof ActivateRoute
   AuthRoute: typeof AuthRoute
-  AttendSessionIdRoute: typeof AttendSessionIdRoute
+  CheckinRoute: typeof CheckinRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -108,11 +142,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/activate': {
+      id: '/activate'
+      path: '/activate'
+      fullPath: '/activate'
+      preLoaderRoute: typeof ActivateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/auth': {
       id: '/auth'
       path: '/auth'
       fullPath: '/auth'
       preLoaderRoute: typeof AuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/checkin': {
+      id: '/checkin'
+      path: '/checkin'
+      fullPath: '/checkin'
+      preLoaderRoute: typeof CheckinRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/dashboard': {
@@ -122,12 +170,12 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedDashboardRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/attend/$sessionId': {
-      id: '/attend/$sessionId'
-      path: '/attend/$sessionId'
-      fullPath: '/attend/$sessionId'
-      preLoaderRoute: typeof AttendSessionIdRouteImport
-      parentRoute: typeof rootRouteImport
+    '/_authenticated/roster': {
+      id: '/_authenticated/roster'
+      path: '/roster'
+      fullPath: '/roster'
+      preLoaderRoute: typeof AuthenticatedRosterRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/session/$id': {
       id: '/_authenticated/session/$id'
@@ -141,11 +189,13 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
+  AuthenticatedRosterRoute: typeof AuthenticatedRosterRoute
   AuthenticatedSessionIdRoute: typeof AuthenticatedSessionIdRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
+  AuthenticatedRosterRoute: AuthenticatedRosterRoute,
   AuthenticatedSessionIdRoute: AuthenticatedSessionIdRoute,
 }
 
@@ -155,8 +205,9 @@ const AuthenticatedRouteRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
+  ActivateRoute: ActivateRoute,
   AuthRoute: AuthRoute,
-  AttendSessionIdRoute: AttendSessionIdRoute,
+  CheckinRoute: CheckinRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -1,12 +1,14 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
-import { Play, Trash2, Download, LogOut } from "lucide-react";
+import { Play, Trash2, Download, LogOut, Users } from "lucide-react";
 import { downloadCsv, fmtDate, fmtDay, fmtTime } from "@/lib/format";
+import { useRoles } from "@/lib/roles";
+import { StatusBadge } from "@/components/StatusBadge";
 
 export const Route = createFileRoute("/_authenticated/dashboard")({
   head: () => ({
@@ -25,24 +27,31 @@ export const Route = createFileRoute("/_authenticated/dashboard")({
 function Dashboard() {
   const qc = useQueryClient();
   const nav = useNavigate();
+  const roles = useRoles();
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
+  const [course, setCourse] = useState("");
+  const [sem, setSem] = useState("");
+  const isStaff = roles.data?.some((r) => r !== "student");
+  const isCoord = roles.data?.some((r) => r === "coordinator" || r === "dean");
 
   const subjects = useQuery({
     queryKey: ["subjects"],
+    enabled: !!isStaff,
     queryFn: async () => (await supabase.from("subjects").select("*").order("created_at")).data ?? [],
   });
   const sessions = useQuery({
     queryKey: ["sessions"],
+    enabled: !!isStaff,
     queryFn: async () =>
-      (await supabase.from("sessions").select("id, created_at, active, subject_id, subjects(name), attendance(count)").order("created_at", { ascending: false }).limit(50)).data ?? [],
+      (await supabase.from("sessions").select("id, created_at, status, expires_at, subject_id, subjects(name), attendance(count)").order("created_at", { ascending: false }).limit(50)).data ?? [],
   });
 
   async function addSubject(e: React.FormEvent) {
     e.preventDefault();
-    const { error } = await supabase.from("subjects").insert({ name: name.trim(), code: code.trim() || null });
+    const { error } = await supabase.from("subjects").insert({ name: name.trim(), code: code.trim().toUpperCase(), course: course.trim() || null, semester: sem.trim() || null });
     if (error) { toast.error(error.message); return; }
-    setName(""); setCode("");
+    setName(""); setCode(""); setCourse(""); setSem("");
     qc.invalidateQueries({ queryKey: ["subjects"] });
   }
   async function delSubject(id: string) {
@@ -51,9 +60,9 @@ function Dashboard() {
     qc.invalidateQueries();
   }
   async function start(subjectId: string) {
-    const { data, error } = await supabase.from("sessions").insert({ subject_id: subjectId }).select("id").single();
+    const { data, error } = await supabase.rpc("start_session", { _subject_id: subjectId, _minutes: 60 });
     if (error) { toast.error(error.message); return; }
-    nav({ to: "/session/$id", params: { id: data.id } });
+    nav({ to: "/session/$id", params: { id: data as string } });
   }
   async function exportSession(id: string, subject: string, created: string) {
     const { data } = await supabase.from("attendance").select("enrollment_no, student_name, marked_at").eq("session_id", id).order("marked_at");
@@ -65,24 +74,41 @@ function Dashboard() {
     nav({ to: "/auth", replace: true });
   }
 
+  if (roles.isSuccess && !isStaff) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-background px-4">
+        <div className="max-w-sm rounded-xl border bg-card p-8 text-center">
+          <h1 className="text-xl font-semibold">You're signed in as a student</h1>
+          <p className="mt-2 text-sm text-muted-foreground">Scan the QR code shown in class to mark attendance.</p>
+          <Button variant="ghost" className="mt-6" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className="min-h-screen bg-background">
       <header className="mx-auto flex max-w-5xl items-center justify-between px-6 py-5">
         <span className="font-display text-xl font-bold">ScanMark</span>
-        <Button variant="ghost" size="sm" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
+        <div className="flex gap-2">
+          {isCoord && <Button asChild variant="outline" size="sm"><Link to="/roster"><Users className="mr-2 h-4 w-4" />Roster</Link></Button>}
+          <Button variant="ghost" size="sm" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
+        </div>
       </header>
       <div className="mx-auto grid max-w-5xl gap-8 px-6 pb-16 md:grid-cols-2">
         <section className="rounded-xl border bg-card p-6">
           <h2 className="text-lg font-semibold">Your subjects</h2>
-          <form onSubmit={addSubject} className="mt-4 flex gap-2">
-            <Input placeholder="Subject name" required value={name} onChange={(e) => setName(e.target.value)} />
-            <Input placeholder="Code" className="w-28" value={code} onChange={(e) => setCode(e.target.value)} />
+          <form onSubmit={addSubject} className="mt-4 grid grid-cols-2 gap-2">
+            <Input placeholder="Subject name" required value={name} onChange={(e) => setName(e.target.value)} className="col-span-2" />
+            <Input placeholder="Code (e.g. CS101)" required value={code} onChange={(e) => setCode(e.target.value)} />
+            <Input placeholder="Course" value={course} onChange={(e) => setCourse(e.target.value)} />
+            <Input placeholder="Semester" value={sem} onChange={(e) => setSem(e.target.value)} />
             <Button>Add</Button>
           </form>
           <ul className="mt-4 divide-y">
             {subjects.data?.map((s) => (
               <li key={s.id} className="flex items-center justify-between py-3">
-                <div><div className="font-medium">{s.name}</div>{s.code && <div className="text-xs text-muted-foreground">{s.code}</div>}</div>
+                <div><div className="font-medium">{s.name}</div><div className="text-xs text-muted-foreground">{[s.code, s.course, s.semester && `Sem ${s.semester}`].filter(Boolean).join(" · ")}</div></div>
                 <div className="flex gap-1">
                   <Button size="sm" onClick={() => start(s.id)}><Play className="mr-1 h-4 w-4" />Start</Button>
                   <Button size="icon" variant="ghost" onClick={() => delSubject(s.id)}><Trash2 className="h-4 w-4" /></Button>
@@ -98,9 +124,9 @@ function Dashboard() {
             {sessions.data?.map((s: any) => (
               <li key={s.id} className="flex items-center justify-between py-3">
                 <button className="text-left" onClick={() => nav({ to: "/session/$id", params: { id: s.id } })}>
-                  <div className="font-medium">{s.subjects?.name}</div>
+                  <div className="flex items-center gap-2 font-medium">{s.subjects?.name}<StatusBadge status={s.status === "open" && new Date(s.expires_at) <= new Date() ? "finalized" : s.status} /></div>
                   <div className="text-xs text-muted-foreground">
-                    {fmtDay(s.created_at)}, {fmtDate(s.created_at)} · {fmtTime(s.created_at)} · {s.attendance?.[0]?.count ?? 0} present {s.active && "· live"}
+                    {fmtDay(s.created_at)}, {fmtDate(s.created_at)} · {fmtTime(s.created_at)} · {s.attendance?.[0]?.count ?? 0} present
                   </div>
                 </button>
                 <Button size="icon" variant="ghost" onClick={() => exportSession(s.id, s.subjects?.name ?? "subject", s.created_at)}><Download className="h-4 w-4" /></Button>
