@@ -16,28 +16,40 @@ export type Database = {
     Tables: {
       attendance: {
         Row: {
+          block_no: number | null
           enrollment_no: string
           id: string
           marked_at: string
+          prev_hash: string | null
+          record_hash: string | null
           session_id: string
+          student_id: string | null
           student_name: string
           subject_id: string
           teacher_id: string
         }
         Insert: {
+          block_no?: number | null
           enrollment_no: string
           id?: string
           marked_at?: string
+          prev_hash?: string | null
+          record_hash?: string | null
           session_id: string
+          student_id?: string | null
           student_name: string
           subject_id: string
           teacher_id: string
         }
         Update: {
+          block_no?: number | null
           enrollment_no?: string
           id?: string
           marked_at?: string
+          prev_hash?: string | null
+          record_hash?: string | null
           session_id?: string
+          student_id?: string | null
           student_name?: string
           subject_id?: string
           teacher_id?: string
@@ -51,6 +63,13 @@ export type Database = {
             referencedColumns: ["id"]
           },
           {
+            foreignKeyName: "attendance_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: false
+            referencedRelation: "students"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "attendance_subject_id_fkey"
             columns: ["subject_id"]
             isOneToOne: false
@@ -61,26 +80,32 @@ export type Database = {
       }
       sessions: {
         Row: {
-          active: boolean
           created_at: string
+          expires_at: string
           id: string
           secret: string
+          started_at: string
+          status: string
           subject_id: string
           teacher_id: string
         }
         Insert: {
-          active?: boolean
           created_at?: string
+          expires_at?: string
           id?: string
           secret?: string
+          started_at?: string
+          status?: string
           subject_id: string
           teacher_id?: string
         }
         Update: {
-          active?: boolean
           created_at?: string
+          expires_at?: string
           id?: string
           secret?: string
+          started_at?: string
+          status?: string
           subject_id?: string
           teacher_id?: string
         }
@@ -94,27 +119,133 @@ export type Database = {
           },
         ]
       }
+      student_activation: {
+        Row: {
+          code: string
+          student_id: string
+        }
+        Insert: {
+          code: string
+          student_id: string
+        }
+        Update: {
+          code?: string
+          student_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "student_activation_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: true
+            referencedRelation: "students"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      student_subjects: {
+        Row: {
+          student_id: string
+          subject_code: string
+        }
+        Insert: {
+          student_id: string
+          subject_code: string
+        }
+        Update: {
+          student_id?: string
+          subject_code?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "student_subjects_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: false
+            referencedRelation: "students"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      students: {
+        Row: {
+          activated_at: string | null
+          course: string | null
+          created_at: string
+          enrollment_no: string
+          id: string
+          name: string
+          semester: string | null
+          updated_at: string
+          user_id: string | null
+        }
+        Insert: {
+          activated_at?: string | null
+          course?: string | null
+          created_at?: string
+          enrollment_no: string
+          id?: string
+          name: string
+          semester?: string | null
+          updated_at?: string
+          user_id?: string | null
+        }
+        Update: {
+          activated_at?: string | null
+          course?: string | null
+          created_at?: string
+          enrollment_no?: string
+          id?: string
+          name?: string
+          semester?: string | null
+          updated_at?: string
+          user_id?: string | null
+        }
+        Relationships: []
+      }
       subjects: {
         Row: {
           code: string | null
+          course: string | null
           created_at: string
           id: string
           name: string
+          semester: string | null
           teacher_id: string
         }
         Insert: {
           code?: string | null
+          course?: string | null
           created_at?: string
           id?: string
           name: string
+          semester?: string | null
           teacher_id?: string
         }
         Update: {
           code?: string | null
+          course?: string | null
           created_at?: string
           id?: string
           name?: string
+          semester?: string | null
           teacher_id?: string
+        }
+        Relationships: []
+      }
+      user_roles: {
+        Row: {
+          id: string
+          role: Database["public"]["Enums"]["app_role"]
+          user_id: string
+        }
+        Insert: {
+          id?: string
+          role: Database["public"]["Enums"]["app_role"]
+          user_id: string
+        }
+        Update: {
+          id?: string
+          role?: Database["public"]["Enums"]["app_role"]
+          user_id?: string
         }
         Relationships: []
       }
@@ -123,35 +254,61 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      _record_hash: {
+        Args: {
+          _blk: number
+          _enr: string
+          _prev: string
+          _sid: string
+          _ts: string
+        }
+        Returns: string
+      }
       _token_for: {
         Args: { _secret: string; _sid: string; _win: number }
         Returns: string
       }
-      claim_attendance: {
-        Args: { _session_id: string; _token: string }
-        Returns: string
-      }
-      current_qr_token: { Args: { _session_id: string }; Returns: string }
-      mark_attendance: {
-        Args: {
-          _enrollment: string
-          _name: string
-          _session_id: string
-          _token: string
-        }
-        Returns: string
-      }
-      session_info: {
+      check_in: { Args: { _claim: string; _session_id: string }; Returns: Json }
+      checkin_info: {
         Args: { _session_id: string }
         Returns: {
-          active: boolean
+          open: boolean
           subject_code: string
           subject_name: string
         }[]
       }
+      claim_checkin: {
+        Args: { _session_id: string; _token: string }
+        Returns: string
+      }
+      ensure_staff_role: { Args: never; Returns: undefined }
+      faculty_sees_student: { Args: { _sid: string }; Returns: boolean }
+      has_role: {
+        Args: {
+          _role: Database["public"]["Enums"]["app_role"]
+          _user_id: string
+        }
+        Returns: boolean
+      }
+      import_roster: { Args: { _rows: Json }; Returns: number }
+      my_student_id: { Args: never; Returns: string }
+      qr_state: {
+        Args: { _session_id: string }
+        Returns: {
+          expires_at: string
+          seconds_left: number
+          status: string
+          token: string
+        }[]
+      }
+      start_session: {
+        Args: { _minutes?: number; _subject_id: string }
+        Returns: string
+      }
+      verify_record: { Args: { _block: number }; Returns: Json }
     }
     Enums: {
-      [_ in never]: never
+      app_role: "student" | "faculty" | "coordinator" | "dean"
     }
     CompositeTypes: {
       [_ in never]: never
@@ -278,6 +435,8 @@ export type CompositeTypes<
 
 export const Constants = {
   public: {
-    Enums: {},
+    Enums: {
+      app_role: ["student", "faculty", "coordinator", "dean"],
+    },
   },
 } as const

@@ -8,3 +8,4 @@
 > Commits you push to the connected branch sync back to Lovable and show up in
 > the editor, so keep the branch in a working state.
 <!-- LOVABLE:END -->
+- Attendance logic runs in database functions + TanStack server functions (not Supabase edge functions) — stack requirement; records are SHA-256 hash-chained via block_no/prev_hash.
