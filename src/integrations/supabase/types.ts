@@ -20,6 +20,7 @@ export type Database = {
           device_hash: string | null
           enrollment_no: string
           id: string
+          ledger_index: number | null
           marked_at: string
           prev_hash: string | null
           record_hash: string | null
@@ -34,6 +35,7 @@ export type Database = {
           device_hash?: string | null
           enrollment_no: string
           id?: string
+          ledger_index?: number | null
           marked_at?: string
           prev_hash?: string | null
           record_hash?: string | null
@@ -48,6 +50,7 @@ export type Database = {
           device_hash?: string | null
           enrollment_no?: string
           id?: string
+          ledger_index?: number | null
           marked_at?: string
           prev_hash?: string | null
           record_hash?: string | null
@@ -58,6 +61,13 @@ export type Database = {
           teacher_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "attendance_ledger_index_fkey"
+            columns: ["ledger_index"]
+            isOneToOne: false
+            referencedRelation: "ledger_blocks"
+            referencedColumns: ["block_index"]
+          },
           {
             foreignKeyName: "attendance_session_id_fkey"
             columns: ["session_id"]
@@ -122,6 +132,42 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      ledger_blocks: {
+        Row: {
+          block_hash: string
+          block_index: number
+          block_type: string
+          payload: Json
+          payload_hash: string
+          previous_hash: string
+          signer_role: string
+          signer_user_id: string | null
+          ts: string
+        }
+        Insert: {
+          block_hash: string
+          block_index: number
+          block_type: string
+          payload: Json
+          payload_hash: string
+          previous_hash: string
+          signer_role: string
+          signer_user_id?: string | null
+          ts?: string
+        }
+        Update: {
+          block_hash?: string
+          block_index?: number
+          block_type?: string
+          payload?: Json
+          payload_hash?: string
+          previous_hash?: string
+          signer_role?: string
+          signer_user_id?: string | null
+          ts?: string
+        }
+        Relationships: []
       }
       rebind_requests: {
         Row: {
@@ -384,6 +430,20 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      _block_hash: {
+        Args: {
+          _i: number
+          _ph: string
+          _prev: string
+          _ts: string
+          _type: string
+        }
+        Returns: string
+      }
+      _expire_open: {
+        Args: { _session_id: string; _subject_id: string }
+        Returns: undefined
+      }
       _record_hash: {
         Args: {
           _blk: number
@@ -394,11 +454,36 @@ export type Database = {
         }
         Returns: string
       }
+      _set_status: {
+        Args: { _role: string; _sid: string; _signer: string; _to: string }
+        Returns: undefined
+      }
       _sha: { Args: { _t: string }; Returns: string }
       _token_for: {
         Args: { _secret: string; _sid: string; _win: number }
         Returns: string
       }
+      append_block: {
+        Args: { _payload: Json; _role: string; _signer: string; _type: string }
+        Returns: {
+          block_hash: string
+          block_index: number
+          block_type: string
+          payload: Json
+          payload_hash: string
+          previous_hash: string
+          signer_role: string
+          signer_user_id: string | null
+          ts: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "ledger_blocks"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      approve_session: { Args: { _session_id: string }; Returns: undefined }
       check_in: {
         Args: { _claim: string; _device_token: string; _session_id: string }
         Returns: Json
@@ -420,6 +505,7 @@ export type Database = {
         Returns: undefined
       }
       device_status: { Args: { _device_token: string }; Returns: Json }
+      end_session: { Args: { _session_id: string }; Returns: undefined }
       ensure_staff_role: { Args: never; Returns: undefined }
       faculty_sees_student: { Args: { _sid: string }; Returns: boolean }
       has_role: {
@@ -440,6 +526,7 @@ export type Database = {
           token: string
         }[]
       }
+      ratify_session: { Args: { _session_id: string }; Returns: undefined }
       request_rebind: {
         Args: { _device_token: string; _reason: string; _ua: string }
         Returns: undefined
@@ -448,6 +535,7 @@ export type Database = {
         Args: { _minutes?: number; _subject_id: string }
         Returns: string
       }
+      verify_chain: { Args: never; Returns: Json }
       verify_record: { Args: { _block: number }; Returns: Json }
     }
     Enums: {
