@@ -20,9 +20,11 @@ export const Route = createFileRoute("/auth")({
   component: AuthPage,
 });
 
+const RESET_ORIGIN = "https://build-your-dreams-139.lovable.app";
+
 function AuthPage() {
   const nav = useNavigate();
-  const [mode, setMode] = useState<"in" | "up">("in");
+  const [mode, setMode] = useState<"in" | "up" | "forgot">("in");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -35,9 +37,17 @@ function AuthPage() {
       setBusy(false);
       if (error) { toast.error(error.message); return; }
       nav({ to: "/dashboard" });
+    } else if (mode === "forgot") {
+      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${RESET_ORIGIN}/reset-password`,
+      });
+      setBusy(false);
+      if (error) { toast.error(error.message); return; }
+      toast.success(`Reset link sent to ${email}. Check your inbox.`);
+      setMode("in");
     } else {
       const { data, error } = await supabase.auth.signUp({
-        email, password, options: { emailRedirectTo: window.location.origin + "/dashboard" },
+        email, password, options: { emailRedirectTo: `${RESET_ORIGIN}/dashboard` },
       });
       setBusy(false);
       if (error) { toast.error(error.message); return; }
@@ -51,13 +61,36 @@ function AuthPage() {
     <main className="flex min-h-screen items-center justify-center bg-background px-4">
       <form onSubmit={submit} className="w-full max-w-sm space-y-5 rounded-xl border bg-card p-8">
         <Link to="/" className="font-display text-lg font-bold">ScanMark</Link>
-        <h1 className="text-2xl font-semibold">{mode === "in" ? "Teacher sign in" : "Create teacher account"}</h1>
+        <h1 className="text-2xl font-semibold">
+          {mode === "in" ? "Teacher sign in" : mode === "up" ? "Create teacher account" : "Reset password"}
+        </h1>
+        {mode === "forgot" && (
+          <p className="text-sm text-muted-foreground">
+            Enter the email you registered with and we'll send you a link to set a new password.
+          </p>
+        )}
         <div className="space-y-2"><Label>Email</Label><Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>
-        <div className="space-y-2"><Label>Password</Label><Input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} /></div>
-        <Button className="w-full" disabled={busy}>{mode === "in" ? "Sign in" : "Sign up"}</Button>
-        <button type="button" className="w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => setMode(mode === "in" ? "up" : "in")}>
-          {mode === "in" ? "No account? Sign up" : "Have an account? Sign in"}
-        </button>
+        {mode !== "forgot" && (
+          <div className="space-y-2"><Label>Password</Label><Input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} /></div>
+        )}
+        <Button className="w-full" disabled={busy}>
+          {mode === "in" ? "Sign in" : mode === "up" ? "Sign up" : "Send reset link"}
+        </Button>
+        {mode === "in" && (
+          <button type="button" className="w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => setMode("forgot")}>
+            Forgot password?
+          </button>
+        )}
+        {mode !== "in" && (
+          <button type="button" className="w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => setMode("in")}>
+            Back to sign in
+          </button>
+        )}
+        {mode === "in" && (
+          <button type="button" className="w-full text-sm text-muted-foreground hover:text-foreground" onClick={() => setMode("up")}>
+            No account? Sign up
+          </button>
+        )}
       </form>
     </main>
   );
