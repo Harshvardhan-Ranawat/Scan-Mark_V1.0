@@ -17,6 +17,7 @@ export type Database = {
       attendance: {
         Row: {
           block_no: number | null
+          device_hash: string | null
           enrollment_no: string
           id: string
           marked_at: string
@@ -30,6 +31,7 @@ export type Database = {
         }
         Insert: {
           block_no?: number | null
+          device_hash?: string | null
           enrollment_no: string
           id?: string
           marked_at?: string
@@ -43,6 +45,7 @@ export type Database = {
         }
         Update: {
           block_no?: number | null
+          device_hash?: string | null
           enrollment_no?: string
           id?: string
           marked_at?: string
@@ -74,6 +77,95 @@ export type Database = {
             columns: ["subject_id"]
             isOneToOne: false
             referencedRelation: "subjects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      device_flags: {
+        Row: {
+          created_at: string
+          id: string
+          kind: string
+          reason: string
+          session_id: string | null
+          student_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          kind: string
+          reason: string
+          session_id?: string | null
+          student_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          kind?: string
+          reason?: string
+          session_id?: string | null
+          student_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "device_flags_session_id_fkey"
+            columns: ["session_id"]
+            isOneToOne: false
+            referencedRelation: "sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "device_flags_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: false
+            referencedRelation: "students"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      rebind_requests: {
+        Row: {
+          created_at: string
+          decided_at: string | null
+          decided_by: string | null
+          decided_role: string | null
+          id: string
+          new_token_hash: string
+          new_ua_hash: string
+          reason: string
+          status: string
+          student_id: string
+        }
+        Insert: {
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          decided_role?: string | null
+          id?: string
+          new_token_hash: string
+          new_ua_hash: string
+          reason: string
+          status?: string
+          student_id: string
+        }
+        Update: {
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          decided_role?: string | null
+          id?: string
+          new_token_hash?: string
+          new_ua_hash?: string
+          reason?: string
+          status?: string
+          student_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "rebind_requests_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: false
+            referencedRelation: "students"
             referencedColumns: ["id"]
           },
         ]
@@ -137,6 +229,44 @@ export type Database = {
             foreignKeyName: "student_activation_student_id_fkey"
             columns: ["student_id"]
             isOneToOne: true
+            referencedRelation: "students"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      student_devices: {
+        Row: {
+          active: boolean
+          created_at: string
+          id: string
+          revoked_at: string | null
+          student_id: string
+          token_hash: string
+          ua_hash: string
+        }
+        Insert: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          revoked_at?: string | null
+          student_id: string
+          token_hash: string
+          ua_hash: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          revoked_at?: string | null
+          student_id?: string
+          token_hash?: string
+          ua_hash?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "student_devices_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: false
             referencedRelation: "students"
             referencedColumns: ["id"]
           },
@@ -264,11 +394,15 @@ export type Database = {
         }
         Returns: string
       }
+      _sha: { Args: { _t: string }; Returns: string }
       _token_for: {
         Args: { _secret: string; _sid: string; _win: number }
         Returns: string
       }
-      check_in: { Args: { _claim: string; _session_id: string }; Returns: Json }
+      check_in: {
+        Args: { _claim: string; _device_token: string; _session_id: string }
+        Returns: Json
+      }
       checkin_info: {
         Args: { _session_id: string }
         Returns: {
@@ -281,6 +415,11 @@ export type Database = {
         Args: { _session_id: string; _token: string }
         Returns: string
       }
+      decide_rebind: {
+        Args: { _approve: boolean; _request_id: string }
+        Returns: undefined
+      }
+      device_status: { Args: { _device_token: string }; Returns: Json }
       ensure_staff_role: { Args: never; Returns: undefined }
       faculty_sees_student: { Args: { _sid: string }; Returns: boolean }
       has_role: {
@@ -300,6 +439,10 @@ export type Database = {
           status: string
           token: string
         }[]
+      }
+      request_rebind: {
+        Args: { _device_token: string; _reason: string; _ua: string }
+        Returns: undefined
       }
       start_session: {
         Args: { _minutes?: number; _subject_id: string }

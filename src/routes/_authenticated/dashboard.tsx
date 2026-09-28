@@ -5,7 +5,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
-import { Play, Trash2, Download, LogOut, Users } from "lucide-react";
+import { Play, Trash2, Download, LogOut, Users, Smartphone } from "lucide-react";
 import { downloadCsv, fmtDate, fmtDay, fmtTime } from "@/lib/format";
 import { useRoles } from "@/lib/roles";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -91,6 +91,7 @@ function Dashboard() {
       <header className="mx-auto flex max-w-5xl items-center justify-between px-6 py-5">
         <span className="font-display text-xl font-bold">ScanMark</span>
         <div className="flex gap-2">
+          <Button asChild variant="outline" size="sm"><Link to="/devices"><Smartphone className="mr-2 h-4 w-4" />{isCoord ? "Devices & flags" : "Flags"}</Link></Button>
           {isCoord && <Button asChild variant="outline" size="sm"><Link to="/roster"><Users className="mr-2 h-4 w-4" />Roster</Link></Button>}
           <Button variant="ghost" size="sm" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
         </div>
