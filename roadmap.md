@@ -11,7 +11,11 @@
 ## Phase 2 (section 6)
 - [x] Device binding, re-bind requests, coordinator approval, flags
 
-## Phase 3 (sections 8–9): approval workflow + ledger_blocks table (genesis, signed blocks, no-edit trigger)
+## Phase 3 (sections 8–9) — in progress: approval workflow + ledger_blocks table (genesis, signed blocks, no-edit trigger)
 ## Phase 4 (sections 7, 10, 11): notifications panel, /ledger explorer, My records, verify records/CSV, dean tamper demo
-## Later
-- [ ] Sections 12+ (incl. 14 GPS) — waiting on the user
+## Phase 5 (sections 12–16)
+- [ ] Corrections & revocation blocks
+- [ ] Student dashboard (%, <75% warning, history, verify, device status)
+- [ ] GPS feature flag + /settings
+- [ ] Security: check-in rate limit, zod everywhere
+- [ ] Pages: /login, coordinator & dean dashboards, /verify, seed data
