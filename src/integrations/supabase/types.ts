@@ -216,6 +216,39 @@ export type Database = {
           },
         ]
       }
+      role_requests: {
+        Row: {
+          created_at: string
+          decided_at: string | null
+          decided_by: string | null
+          email: string | null
+          id: string
+          requested_role: Database["public"]["Enums"]["app_role"]
+          status: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          email?: string | null
+          id?: string
+          requested_role: Database["public"]["Enums"]["app_role"]
+          status?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          email?: string | null
+          id?: string
+          requested_role?: Database["public"]["Enums"]["app_role"]
+          status?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       sessions: {
         Row: {
           created_at: string
@@ -502,6 +535,10 @@ export type Database = {
       }
       decide_rebind: {
         Args: { _approve: boolean; _request_id: string }
+        Returns: undefined
+      }
+      decide_role_request: {
+        Args: { _approve: boolean; _id: string }
         Returns: undefined
       }
       device_status: { Args: { _device_token: string }; Returns: Json }
