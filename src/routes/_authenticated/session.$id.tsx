@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { ArrowLeft, Download, Square } from "lucide-react";
 import { downloadCsv, fmtDate, fmtDay, fmtTime, type AttRow } from "@/lib/format";
 import { StatusBadge } from "@/components/StatusBadge";
+import { useRoles } from "@/lib/roles";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/session/$id")({
   head: () => ({
@@ -42,7 +44,7 @@ function SessionPage() {
         setEnrolled((en ?? []).map((e: any) => e.students).filter(Boolean));
       }
     }
-    const { data: att } = await supabase.from("attendance").select("enrollment_no, student_name, marked_at").eq("session_id", id).order("marked_at", { ascending: false });
+    const { data: att } = await supabase.from("attendance").select("enrollment_no, student_name, marked_at, ledger_index, record_hash").eq("session_id", id).order("marked_at", { ascending: false });
     setRows(att ?? []);
   }, [id]);
 
@@ -78,8 +80,20 @@ function SessionPage() {
     return () => { supabase.removeChannel(ch); };
   }, [id]);
 
-  async function end() {
-    await supabase.from("sessions").update({ status: "finalized" }).eq("id", id);
+  const roles = useRoles();
+  const has = (r: string) => roles.data?.includes(r);
+  const [isOwner, setIsOwner] = useState(false);
+  useEffect(() => {
+    supabase.auth.getUser().then(async ({ data: u }) => {
+      const { data } = await supabase.from("sessions").select("teacher_id").eq("id", id).single();
+      setIsOwner(!!data && data.teacher_id === u.user?.id);
+    });
+  }, [id]);
+
+  async function act(fn: "end_session" | "approve_session" | "ratify_session") {
+    const { error } = await supabase.rpc(fn, { _session_id: id });
+    if (error) { toast.error(error.message); return; }
+    toast.success(fn === "end_session" ? "Session finalized" : fn === "approve_session" ? "Session approved" : "Session ratified");
     load();
   }
 
@@ -97,7 +111,9 @@ function SessionPage() {
           <Button variant="outline" size="sm" onClick={() => downloadCsv(`${info?.name}-${fmtDate(info?.created_at ?? new Date())}.csv`, info?.name ?? "", [...rows].reverse())}>
             <Download className="mr-2 h-4 w-4" />Export CSV
           </Button>
-          {info?.status === "open" && <Button variant="destructive" size="sm" onClick={end}><Square className="mr-2 h-4 w-4" />End session</Button>}
+          {info?.status === "finalized" && has("coordinator") && <Button size="sm" onClick={() => act("approve_session")}>Approve</Button>}
+          {info?.status === "approved" && has("dean") && <Button size="sm" onClick={() => act("ratify_session")}>Ratify</Button>}
+          {info?.status === "open" && isOwner && <Button variant="destructive" size="sm" onClick={() => act("end_session")}><Square className="mr-2 h-4 w-4" />End session</Button>}
         </div>
       </header>
       <div className="mx-auto grid max-w-6xl gap-8 px-6 pb-16 lg:grid-cols-[1fr_380px]">
@@ -130,7 +146,7 @@ function SessionPage() {
               {rows.map((r) => (
                 <li key={r.enrollment_no} className="py-2.5">
                   <div className="flex justify-between gap-2"><span className="font-medium">{r.student_name}</span><span className="text-xs text-muted-foreground">{fmtTime(r.marked_at)}</span></div>
-                  <div className="text-xs text-muted-foreground">{r.enrollment_no}</div>
+                  <div className="flex justify-between text-xs text-muted-foreground"><span>{r.enrollment_no}</span>{r.ledger_index != null && <span className="font-mono">#{r.ledger_index} · {r.record_hash?.slice(0, 10)}</span>}</div>
                 </li>
               ))}
               {rows.length === 0 && <li className="py-6 text-sm text-muted-foreground">Waiting for students…</li>}

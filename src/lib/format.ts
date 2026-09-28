@@ -8,7 +8,7 @@ export function fmtTime(d: string | Date) {
   return new Date(d).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-export type AttRow = { enrollment_no: string; student_name: string; marked_at: string };
+export type AttRow = { enrollment_no: string; student_name: string; marked_at: string; ledger_index?: number | null; record_hash?: string | null };
 
 export function downloadCsv(filename: string, subject: string, rows: AttRow[]) {
   const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;

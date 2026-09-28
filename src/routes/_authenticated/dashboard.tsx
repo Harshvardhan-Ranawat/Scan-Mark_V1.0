@@ -47,6 +47,17 @@ function Dashboard() {
       (await supabase.from("sessions").select("id, created_at, status, expires_at, subject_id, subjects(name), attendance(count)").order("created_at", { ascending: false }).limit(50)).data ?? [],
   });
 
+  const isCoordOnly = roles.data?.includes("coordinator");
+  const isDean = roles.data?.includes("dean");
+  const awaiting = useQuery({
+    queryKey: ["awaiting", isCoordOnly, isDean],
+    enabled: !!(isCoordOnly || isDean),
+    queryFn: async () => {
+      const want = [isCoordOnly && "finalized", isDean && "approved"].filter(Boolean) as string[];
+      return (await supabase.from("sessions").select("id, created_at, status, subjects(name, code), attendance(count)").in("status", want).order("created_at", { ascending: false }).limit(50)).data ?? [];
+    },
+  });
+
   async function addSubject(e: React.FormEvent) {
     e.preventDefault();
     const { error } = await supabase.from("subjects").insert({ name: name.trim(), code: code.trim().toUpperCase(), course: course.trim() || null, semester: sem.trim() || null });
@@ -96,6 +107,24 @@ function Dashboard() {
           <Button variant="ghost" size="sm" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
         </div>
       </header>
+      {!!awaiting.data?.length && (
+        <section className="mx-auto mb-8 max-w-5xl px-6">
+          <div className="rounded-xl border border-primary/40 bg-card p-6">
+            <h2 className="text-lg font-semibold">Awaiting your action</h2>
+            <ul className="mt-3 divide-y">
+              {(awaiting.data as any[]).map((s) => (
+                <li key={s.id} className="flex items-center justify-between py-3">
+                  <div>
+                    <div className="flex items-center gap-2 font-medium">{s.subjects?.name}<StatusBadge status={s.status} /></div>
+                    <div className="text-xs text-muted-foreground">{s.subjects?.code} · {fmtDate(s.created_at)} · {s.attendance?.[0]?.count ?? 0} present</div>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => nav({ to: "/session/$id", params: { id: s.id } })}>{s.status === "finalized" ? "Review & approve" : "Review & ratify"}</Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
       <div className="mx-auto grid max-w-5xl gap-8 px-6 pb-16 md:grid-cols-2">
         <section className="rounded-xl border bg-card p-6">
           <h2 className="text-lg font-semibold">Your subjects</h2>
