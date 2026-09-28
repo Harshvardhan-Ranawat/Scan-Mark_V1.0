@@ -9,7 +9,7 @@
 - [x] Present + absent lists
 
 ## Phase 2 (section 6)
-- [ ] Device binding, re-bind requests, coordinator approval, flags
+- [x] Device binding, re-bind requests, coordinator approval, flags
 
 ## Phase 3 (sections 8–9): approval workflow + ledger_blocks table (genesis, signed blocks, no-edit trigger)
 ## Phase 4 (sections 7, 10, 11): notifications panel, /ledger explorer, My records, verify records/CSV, dean tamper demo
