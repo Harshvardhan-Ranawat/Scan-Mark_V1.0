@@ -88,6 +88,18 @@ function Dashboard() {
     nav({ to: "/auth", replace: true });
   }
 
+  if (roles.isSuccess && roles.data.length === 0) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-background px-4">
+        <div className="max-w-sm rounded-xl border bg-card p-8 text-center">
+          <h1 className="text-xl font-semibold">Awaiting approval</h1>
+          <p className="mt-2 text-sm text-muted-foreground">Your request for a program coordinator or dean account is waiting for the dean's approval. Sign in again once approved.</p>
+          <Button variant="ghost" className="mt-6" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
+        </div>
+      </main>
+    );
+  }
+
   if (roles.isSuccess && !isStaff) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -110,6 +122,7 @@ function Dashboard() {
           <Button variant="ghost" size="sm" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
         </div>
       </header>
+      {isDean && <RoleRequests />}
       {!!awaiting.data?.length && (
         <section className="mx-auto mb-8 max-w-5xl px-6">
           <div className="rounded-xl border border-primary/40 bg-card p-6">
@@ -170,5 +183,42 @@ function Dashboard() {
         </section>
       </div>
     </main>
+  );
+}
+
+function RoleRequests() {
+  const qc = useQueryClient();
+  const reqs = useQuery({
+    queryKey: ["role-requests"],
+    queryFn: async () =>
+      ((await (supabase as any).from("role_requests").select("id, email, requested_role, created_at").eq("status", "pending").order("created_at")).data ?? []) as { id: string; email: string; requested_role: string; created_at: string }[],
+  });
+  async function decide(id: string, approve: boolean) {
+    const { error } = await (supabase as any).rpc("decide_role_request", { _id: id, _approve: approve });
+    if (error) { toast.error(error.message); return; }
+    toast.success(approve ? "Approved" : "Rejected");
+    qc.invalidateQueries({ queryKey: ["role-requests"] });
+  }
+  if (!reqs.data?.length) return null;
+  return (
+    <section className="mx-auto mb-8 max-w-5xl px-6">
+      <div className="rounded-xl border border-primary/40 bg-card p-6">
+        <h2 className="text-lg font-semibold">Account requests</h2>
+        <ul className="mt-3 divide-y">
+          {reqs.data.map((r) => (
+            <li key={r.id} className="flex items-center justify-between py-3">
+              <div>
+                <div className="font-medium">{r.email}</div>
+                <div className="text-xs text-muted-foreground">Wants: {r.requested_role === "coordinator" ? "Program coordinator" : "Dean"} · {fmtDate(r.created_at)}</div>
+              </div>
+              <div className="flex gap-2">
+                <Button size="sm" onClick={() => decide(r.id, true)}>Approve</Button>
+                <Button size="sm" variant="outline" onClick={() => decide(r.id, false)}>Reject</Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
   );
 }

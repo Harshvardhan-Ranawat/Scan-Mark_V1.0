@@ -28,6 +28,7 @@ function AuthPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [role, setRole] = useState<"faculty" | "coordinator" | "dean">("faculty");
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -47,7 +48,7 @@ function AuthPage() {
       setMode("in");
     } else {
       const { data, error } = await supabase.auth.signUp({
-        email, password, options: { emailRedirectTo: `${RESET_ORIGIN}/dashboard` },
+        email, password, options: { emailRedirectTo: `${RESET_ORIGIN}/dashboard`, data: { requested_role: role } },
       });
       setBusy(false);
       if (error) { toast.error(error.message); return; }
@@ -62,7 +63,7 @@ function AuthPage() {
       <form onSubmit={submit} className="w-full max-w-sm space-y-5 rounded-xl border bg-card p-8">
         <Link to="/" className="font-display text-lg font-bold">ScanMark</Link>
         <h1 className="text-2xl font-semibold">
-          {mode === "in" ? "Teacher sign in" : mode === "up" ? "Create teacher account" : "Reset password"}
+          {mode === "in" ? "Staff sign in" : mode === "up" ? "Create staff account" : "Reset password"}
         </h1>
         {mode === "forgot" && (
           <p className="text-sm text-muted-foreground">
@@ -72,6 +73,17 @@ function AuthPage() {
         <div className="space-y-2"><Label>Email</Label><Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>
         {mode !== "forgot" && (
           <div className="space-y-2"><Label>Password</Label><Input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} /></div>
+        )}
+        {mode === "up" && (
+          <div className="space-y-2">
+            <Label>I am a</Label>
+            <div className="grid grid-cols-3 gap-2">
+              {([["faculty", "Faculty"], ["coordinator", "Coordinator"], ["dean", "Dean"]] as const).map(([v, l]) => (
+                <Button key={v} type="button" size="sm" variant={role === v ? "default" : "outline"} onClick={() => setRole(v)}>{l}</Button>
+              ))}
+            </div>
+            {role !== "faculty" && <p className="text-xs text-muted-foreground">Coordinator and dean accounts need the dean's approval before they open.</p>}
+          </div>
         )}
         <Button className="w-full" disabled={busy}>
           {mode === "in" ? "Sign in" : mode === "up" ? "Sign up" : "Send reset link"}
