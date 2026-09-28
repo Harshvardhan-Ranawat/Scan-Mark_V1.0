@@ -185,3 +185,40 @@ function Dashboard() {
     </main>
   );
 }
+
+function RoleRequests() {
+  const qc = useQueryClient();
+  const reqs = useQuery({
+    queryKey: ["role-requests"],
+    queryFn: async () =>
+      ((await (supabase as any).from("role_requests").select("id, email, requested_role, created_at").eq("status", "pending").order("created_at")).data ?? []) as { id: string; email: string; requested_role: string; created_at: string }[],
+  });
+  async function decide(id: string, approve: boolean) {
+    const { error } = await (supabase as any).rpc("decide_role_request", { _id: id, _approve: approve });
+    if (error) { toast.error(error.message); return; }
+    toast.success(approve ? "Approved" : "Rejected");
+    qc.invalidateQueries({ queryKey: ["role-requests"] });
+  }
+  if (!reqs.data?.length) return null;
+  return (
+    <section className="mx-auto mb-8 max-w-5xl px-6">
+      <div className="rounded-xl border border-primary/40 bg-card p-6">
+        <h2 className="text-lg font-semibold">Account requests</h2>
+        <ul className="mt-3 divide-y">
+          {reqs.data.map((r) => (
+            <li key={r.id} className="flex items-center justify-between py-3">
+              <div>
+                <div className="font-medium">{r.email}</div>
+                <div className="text-xs text-muted-foreground">Wants: {r.requested_role === "coordinator" ? "Program coordinator" : "Dean"} · {fmtDate(r.created_at)}</div>
+              </div>
+              <div className="flex gap-2">
+                <Button size="sm" onClick={() => decide(r.id, true)}>Approve</Button>
+                <Button size="sm" variant="outline" onClick={() => decide(r.id, false)}>Reject</Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
