@@ -38,13 +38,16 @@ function Dashboard() {
   const subjects = useQuery({
     queryKey: ["subjects"],
     enabled: !!isStaff,
-    queryFn: async () => (await supabase.from("subjects").select("*").order("created_at")).data ?? [],
+    queryFn: async () => {
+      const { data: u } = await supabase.auth.getUser();
+      return (await supabase.from("subjects").select("*").eq("teacher_id", u.user?.id ?? "").order("created_at")).data ?? [];
+    },
   });
   const sessions = useQuery({
     queryKey: ["sessions"],
     enabled: !!isStaff,
     queryFn: async () =>
-      (await supabase.from("sessions").select("id, created_at, status, expires_at, subject_id, subjects(name), attendance(count)").order("created_at", { ascending: false }).limit(50)).data ?? [],
+      (await supabase.from("sessions").select("id, created_at, status, expires_at, subject_id, subjects(name), attendance(count)").eq("teacher_id", (await supabase.auth.getUser()).data.user?.id ?? "").order("created_at", { ascending: false }).limit(50)).data ?? [],
   });
 
   const isCoordOnly = roles.data?.includes("coordinator");
