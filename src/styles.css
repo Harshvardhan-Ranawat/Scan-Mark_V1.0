@@ -149,15 +149,27 @@
 }
 @utility font-display { font-family: var(--font-display); }
 
-/* Hide Lovable badge & watermark */
-[class*="lovable-badge"],
-[id*="lovable-badge"],
-[href*="lovable.dev"],
+/* Hide Lovable badge & watermark everywhere */
+[class*="lovable"],
+[id*="lovable"],
+[href*="lovable"],
+a[href*="lovable"],
+iframe[src*="lovable"],
 .lovable-badge,
-#lovable-badge {
+#lovable-badge,
+div:has(> a[href*="lovable"]),
+footer:has(a[href*="lovable"]),
+body > div[style*="fixed"][style*="bottom"][style*="right"],
+body > div[style*="position: fixed"][style*="bottom"] {
   display: none !important;
   opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  max-width: 0 !important;
+  max-height: 0 !important;
+  overflow: hidden !important;
 }
+
 
