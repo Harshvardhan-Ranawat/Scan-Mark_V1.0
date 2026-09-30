@@ -25,10 +25,10 @@ export const Route = createFileRoute("/activate")({
   }),
   head: () => ({
     meta: [
-      { title: "Student Activation — ScanMark" },
-      { name: "description", content: "Activate your student account with your details and subject activation code." },
-      { property: "og:title", content: "Student Activation — ScanMark" },
-      { property: "og:description", content: "One-time student activation for ScanMark attendance." },
+      { title: "Student Activation — NFSU Blockchain Attendance" },
+      { name: "description", content: "Activate your NFSU student account with your details and subject activation code." },
+      { property: "og:title", content: "Student Activation — NFSU Blockchain Attendance" },
+      { property: "og:description", content: "One-time student activation for NFSU Blockchain Attendance." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
@@ -113,8 +113,9 @@ function Activate() {
     <main className="flex min-h-screen items-center justify-center bg-background px-4 py-8">
       <div className="w-full max-w-md rounded-xl border bg-card p-8 shadow-sm">
         <div className="flex items-center justify-between">
-          <Link to="/" className="font-display text-lg font-bold text-primary">
-            ScanMark
+          <Link to="/" className="flex items-center gap-2 group">
+            <img src="/nfsu-logo.png" alt="NFSU Logo" className="h-8 w-auto object-contain" />
+            <span className="font-display text-base font-bold text-foreground">NFSU</span>
           </Link>
           <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
             Student Activation

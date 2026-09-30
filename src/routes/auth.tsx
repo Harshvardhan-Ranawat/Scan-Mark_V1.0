@@ -9,10 +9,10 @@ import { toast } from "sonner";
 export const Route = createFileRoute("/auth")({
   head: () => ({
     meta: [
-      { title: "Teacher Sign In — ScanMark" },
-      { name: "description", content: "Sign in or create a teacher account to run QR attendance." },
-      { property: "og:title", content: "Teacher Sign In — ScanMark" },
-      { property: "og:description", content: "Sign in to run QR attendance sessions." },
+      { title: "Staff Sign In — NFSU Blockchain Attendance" },
+      { name: "description", content: "Sign in or create a staff account to run NFSU Blockchain Attendance sessions." },
+      { property: "og:title", content: "Staff Sign In — NFSU Blockchain Attendance" },
+      { property: "og:description", content: "Sign in to run NFSU Blockchain Attendance sessions." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
@@ -59,9 +59,15 @@ function AuthPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-4">
-      <form onSubmit={submit} className="w-full max-w-sm space-y-5 rounded-xl border bg-card p-8">
-        <Link to="/" className="font-display text-lg font-bold">ScanMark</Link>
+    <main className="flex min-h-screen flex-col items-center justify-center bg-background px-4 py-8">
+      <form onSubmit={submit} className="w-full max-w-sm space-y-5 rounded-xl border bg-card p-8 shadow-sm">
+        <Link to="/" className="flex items-center gap-2.5 mb-2 group">
+          <img src="/nfsu-logo.png" alt="NFSU Logo" className="h-9 w-auto object-contain" />
+          <div className="flex flex-col">
+            <span className="font-display text-base font-bold leading-tight">NFSU</span>
+            <span className="text-[10px] text-muted-foreground font-medium">Blockchain Attendance</span>
+          </div>
+        </Link>
         <h1 className="text-2xl font-semibold">
           {mode === "in" ? "Staff sign in" : mode === "up" ? "Create staff account" : "Reset password"}
         </h1>
