@@ -7,31 +7,140 @@ const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 
 export const activateStudent = createServerFn({ method: "POST" })
   .inputValidator((d) =>
-    z.object({
-      enrollment: z.string().trim().min(1).max(40),
-      code: z.string().trim().min(4).max(20),
-      password: z.string().min(8).max(72),
-      deviceToken: z.string().min(16).max(128),
-      ua: z.string().max(500),
-    }).parse(d),
+    z
+      .object({
+        name: z.string().trim().min(1, "Full name is required").max(100),
+        stream: z.string().trim().min(1, "Stream is required").max(100),
+        semester: z.string().trim().min(1, "Semester is required").max(20),
+        enrollment: z.string().trim().min(1, "Enrollment number is required").max(40),
+        code: z.string().trim().min(3, "Activation code is required").max(30),
+        password: z.string().min(8, "Password must be at least 8 characters").max(72),
+        deviceToken: z.string().min(16).max(128),
+        ua: z.string().max(500),
+      })
+      .parse(d),
   )
   .handler(async ({ data }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const enr = data.enrollment.toUpperCase();
-    const { data: st } = await supabaseAdmin.from("students").select("id, user_id").eq("enrollment_no", enr).maybeSingle();
-    if (!st) return { ok: false as const, error: "Enrollment number not found. Ask your coordinator." };
-    if (st.user_id) return { ok: false as const, error: "This account is already activated. Please sign in." };
-    const { data: act } = await supabaseAdmin.from("student_activation").select("code").eq("student_id", st.id).maybeSingle();
-    if (!act || act.code !== data.code.toUpperCase()) return { ok: false as const, error: "Activation code is incorrect." };
+    const actCode = data.code.toUpperCase();
+    const name = data.name.trim();
+    const stream = data.stream.trim();
+    const semester = data.semester.trim();
 
+    // 1. Find subject matching activation code or subject code
+    const { data: sub } = await supabaseAdmin
+      .from("subjects")
+      .select("id, name, code, activation_code")
+      .or(`activation_code.ilike.${actCode},code.ilike.${actCode}`)
+      .maybeSingle();
+
+    // 2. Also check student_activation table for pre-assigned individual codes
+    let studentIdFromActivation: string | null = null;
+    if (!sub) {
+      const { data: act } = await supabaseAdmin
+        .from("student_activation")
+        .select("student_id, code")
+        .eq("code", actCode)
+        .maybeSingle();
+      if (act) {
+        studentIdFromActivation = act.student_id;
+      } else {
+        return {
+          ok: false as const,
+          error: "Invalid activation code. Please enter the valid activation code given by your teacher.",
+        };
+      }
+    }
+
+    // 3. Find existing student if any
+    let stId: string | null = null;
+    let userId: string | null = null;
+
+    if (studentIdFromActivation) {
+      const { data: st } = await supabaseAdmin
+        .from("students")
+        .select("id, user_id")
+        .eq("id", studentIdFromActivation)
+        .maybeSingle();
+      if (st) {
+        stId = st.id;
+        userId = st.user_id;
+      }
+    }
+
+    if (!stId) {
+      const { data: st } = await supabaseAdmin
+        .from("students")
+        .select("id, user_id")
+        .eq("enrollment_no", enr)
+        .maybeSingle();
+      if (st) {
+        stId = st.id;
+        userId = st.user_id;
+      }
+    }
+
+    if (userId) {
+      return {
+        ok: false as const,
+        error: "This enrollment number is already activated. Please sign in on the check-in page.",
+      };
+    }
+
+    // Upsert/Create student record
+    if (stId) {
+      await supabaseAdmin
+        .from("students")
+        .update({
+          name,
+          course: stream,
+          semester,
+        })
+        .eq("id", stId);
+    } else {
+      const { data: newSt, error: stErr } = await supabaseAdmin
+        .from("students")
+        .insert({
+          enrollment_no: enr,
+          name,
+          course: stream,
+          semester,
+        })
+        .select("id")
+        .single();
+
+      if (stErr || !newSt) {
+        return { ok: false as const, error: "Could not create student record. Please try again." };
+      }
+      stId = newSt.id;
+    }
+
+    // Auto enroll in the subject
+    const subjectCode = sub?.code ? sub.code.toUpperCase() : actCode;
+    await supabaseAdmin
+      .from("student_subjects")
+      .upsert({ student_id: stId, subject_code: subjectCode }, { onConflict: "student_id,subject_code" });
+
+    // Create auth account
     const { data: created, error } = await supabaseAdmin.auth.admin.createUser({
-      email: studentEmail(enr), password: data.password, email_confirm: true,
+      email: studentEmail(enr),
+      password: data.password,
+      email_confirm: true,
     });
-    if (error || !created.user) return { ok: false as const, error: "Could not create account. Try again." };
+
+    if (error || !created.user) {
+      return { ok: false as const, error: error?.message || "Could not create account credentials." };
+    }
+
     const uid = created.user.id;
-    await supabaseAdmin.from("user_roles").insert({ user_id: uid, role: "student" });
-    await supabaseAdmin.from("students").update({ user_id: uid, activated_at: new Date().toISOString() }).eq("id", st.id);
-    await supabaseAdmin.from("student_devices").insert({ student_id: st.id, token_hash: sha(data.deviceToken), ua_hash: sha(data.ua) });
-    await supabaseAdmin.from("student_activation").delete().eq("student_id", st.id);
+    await supabaseAdmin.from("user_roles").upsert({ user_id: uid, role: "student" }, { onConflict: "user_id,role" });
+    await supabaseAdmin.from("students").update({ user_id: uid, activated_at: new Date().toISOString() }).eq("id", stId);
+    await supabaseAdmin.from("student_devices").insert({ student_id: stId, token_hash: sha(data.deviceToken), ua_hash: sha(data.ua) });
+
+    if (studentIdFromActivation) {
+      await supabaseAdmin.from("student_activation").delete().eq("student_id", studentIdFromActivation);
+    }
+
     return { ok: true as const };
   });

@@ -4,8 +4,15 @@ import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { toast } from "sonner";
-import { Play, Trash2, Download, LogOut, Users, Smartphone } from "lucide-react";
+import { Play, Trash2, Download, LogOut, Users, Smartphone, Copy, KeyRound } from "lucide-react";
 import { downloadCsv, fmtDate, fmtDay, fmtTime } from "@/lib/format";
 import { useRoles } from "@/lib/roles";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -24,14 +31,17 @@ export const Route = createFileRoute("/_authenticated/dashboard")({
   component: Dashboard,
 });
 
+const COURSE_OPTIONS = ["Msc Cybersecurity", "Msc DFIS", "M.Tech AIds"] as const;
+const SEMESTER_OPTIONS = ["sem1", "sem2", "sem3", "sem4"] as const;
+
 function Dashboard() {
   const qc = useQueryClient();
   const nav = useNavigate();
   const roles = useRoles();
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
-  const [course, setCourse] = useState("");
-  const [sem, setSem] = useState("");
+  const [course, setCourse] = useState<string>("");
+  const [sem, setSem] = useState<string>("");
   const isStaff = roles.data?.some((r) => r !== "student");
   const isCoord = roles.data?.some((r) => r === "coordinator" || r === "dean");
 
@@ -43,6 +53,7 @@ function Dashboard() {
       return (await supabase.from("subjects").select("*").eq("teacher_id", u.user?.id ?? "").order("created_at")).data ?? [];
     },
   });
+
   const sessions = useQuery({
     queryKey: ["sessions"],
     enabled: !!isStaff,
@@ -63,25 +74,46 @@ function Dashboard() {
 
   async function addSubject(e: React.FormEvent) {
     e.preventDefault();
-    const { error } = await supabase.from("subjects").insert({ name: name.trim(), code: code.trim().toUpperCase(), course: course.trim() || null, semester: sem.trim() || null });
+    if (!course) {
+      toast.error("Please select a course");
+      return;
+    }
+    if (!sem) {
+      toast.error("Please select a semester");
+      return;
+    }
+
+    const finalCode = code.trim().toUpperCase();
+
+    const { error } = await supabase.from("subjects").insert({
+      name: name.trim(),
+      code: finalCode,
+      course: course,
+      semester: sem,
+    });
     if (error) { toast.error(error.message); return; }
+    toast.success(`Subject created! Activation Code: ${finalCode}`);
     setName(""); setCode(""); setCourse(""); setSem("");
     qc.invalidateQueries({ queryKey: ["subjects"] });
   }
+
   async function delSubject(id: string) {
     if (!confirm("Delete this subject and all its attendance?")) return;
     await supabase.from("subjects").delete().eq("id", id);
     qc.invalidateQueries();
   }
+
   async function start(subjectId: string) {
     const { data, error } = await supabase.rpc("start_session", { _subject_id: subjectId, _minutes: 60 });
     if (error) { toast.error(error.message); return; }
     nav({ to: "/session/$id", params: { id: data as string } });
   }
+
   async function exportSession(id: string, subject: string, created: string) {
     const { data } = await supabase.from("attendance").select("enrollment_no, student_name, marked_at").eq("session_id", id).order("marked_at");
     downloadCsv(`${subject}-${fmtDate(created)}.csv`, subject, data ?? []);
   }
+
   async function signOut() {
     await qc.cancelQueries(); qc.clear();
     await supabase.auth.signOut();
@@ -122,7 +154,9 @@ function Dashboard() {
           <Button variant="ghost" size="sm" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
         </div>
       </header>
+
       {isDean && <RoleRequests />}
+
       {!!awaiting.data?.length && (
         <section className="mx-auto mb-8 max-w-5xl px-6">
           <div className="rounded-xl border border-primary/40 bg-card p-6">
@@ -141,29 +175,97 @@ function Dashboard() {
           </div>
         </section>
       )}
+
       <div className="mx-auto grid max-w-5xl gap-8 px-6 pb-16 md:grid-cols-2">
         <section className="rounded-xl border bg-card p-6">
           <h2 className="text-lg font-semibold">Your subjects</h2>
-          <form onSubmit={addSubject} className="mt-4 grid grid-cols-2 gap-2">
-            <Input placeholder="Subject name" required value={name} onChange={(e) => setName(e.target.value)} className="col-span-2" />
-            <Input placeholder="Code (e.g. CS101)" required value={code} onChange={(e) => setCode(e.target.value)} />
-            <Input placeholder="Course" value={course} onChange={(e) => setCourse(e.target.value)} />
-            <Input placeholder="Semester" value={sem} onChange={(e) => setSem(e.target.value)} />
-            <Button>Add</Button>
+          <form onSubmit={addSubject} className="mt-4 grid grid-cols-2 gap-3">
+            <Input
+              placeholder="Subject name"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="col-span-2"
+            />
+            <Input
+              placeholder="Code / Activation Code (e.g. CS101)"
+              required
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              className="col-span-2"
+            />
+
+            <div className="col-span-2 grid grid-cols-2 gap-2">
+              <Select value={course} onValueChange={setCourse}>
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Select Course" />
+                </SelectTrigger>
+                <SelectContent>
+                  {COURSE_OPTIONS.map((c) => (
+                    <SelectItem key={c} value={c}>
+                      {c}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select value={sem} onValueChange={setSem}>
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder="Select Semester" />
+                </SelectTrigger>
+                <SelectContent>
+                  {SEMESTER_OPTIONS.map((s) => (
+                    <SelectItem key={s} value={s}>
+                      {s}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <Button className="col-span-2 mt-1">Add Subject</Button>
           </form>
-          <ul className="mt-4 divide-y">
-            {subjects.data?.map((s) => (
-              <li key={s.id} className="flex items-center justify-between py-3">
-                <div><div className="font-medium">{s.name}</div><div className="text-xs text-muted-foreground">{[s.code, s.course, s.semester && `Sem ${s.semester}`].filter(Boolean).join(" · ")}</div></div>
-                <div className="flex gap-1">
-                  <Button size="sm" onClick={() => start(s.id)}><Play className="mr-1 h-4 w-4" />Start</Button>
-                  <Button size="icon" variant="ghost" onClick={() => delSubject(s.id)}><Trash2 className="h-4 w-4" /></Button>
-                </div>
-              </li>
-            ))}
+
+          <ul className="mt-6 divide-y">
+            {subjects.data?.map((s: any) => {
+              const displayActCode = s.code || 'SUB-ACT';
+              return (
+                <li key={s.id} className="flex items-center justify-between py-3">
+                  <div>
+                    <div className="font-medium">{s.name}</div>
+                    <div className="text-xs text-muted-foreground">{[s.code, s.course, s.semester].filter(Boolean).join(" · ")}</div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <KeyRound className="h-3 w-3 text-muted-foreground" />
+                      <span className="text-xs text-muted-foreground">Activation Code:</span>
+                      <code className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-xs font-semibold text-primary">
+                        {displayActCode}
+                      </code>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="h-5 w-5 p-0"
+                        title="Copy activation code"
+                        onClick={() => {
+                          navigator.clipboard.writeText(displayActCode);
+                          toast.success(`Copied code: ${displayActCode}`);
+                        }}
+                      >
+                        <Copy className="h-3 w-3 text-muted-foreground hover:text-foreground" />
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="flex gap-1">
+                    <Button size="sm" onClick={() => start(s.id)}><Play className="mr-1 h-4 w-4" />Start</Button>
+                    <Button size="icon" variant="ghost" onClick={() => delSubject(s.id)}><Trash2 className="h-4 w-4" /></Button>
+                  </div>
+                </li>
+              );
+            })}
             {subjects.data?.length === 0 && <li className="py-6 text-sm text-muted-foreground">Add your first subject to begin.</li>}
           </ul>
         </section>
+
         <section className="rounded-xl border bg-card p-6">
           <h2 className="text-lg font-semibold">Past sessions</h2>
           <ul className="mt-4 divide-y">

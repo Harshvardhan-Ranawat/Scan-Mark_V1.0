@@ -148,3 +148,16 @@
   --font-display: "Space Grotesk", ui-sans-serif, sans-serif;
 }
 @utility font-display { font-family: var(--font-display); }
+
+/* Hide Lovable badge & watermark */
+[class*="lovable-badge"],
+[id*="lovable-badge"],
+[href*="lovable.dev"],
+.lovable-badge,
+#lovable-badge {
+  display: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
