@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,8 +12,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { Play, Trash2, Download, LogOut, Users, Smartphone, Copy, KeyRound } from "lucide-react";
+import { Play, Trash2, Download, LogOut, Users, Smartphone, Copy, KeyRound, QrCode } from "lucide-react";
 import { downloadCsv, fmtDate, fmtDay, fmtTime } from "@/lib/format";
 import { useRoles } from "@/lib/roles";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -42,6 +50,8 @@ function Dashboard() {
   const [code, setCode] = useState("");
   const [course, setCourse] = useState<string>("");
   const [sem, setSem] = useState<string>("");
+  const [qrSubject, setQrSubject] = useState<{ name: string; code: string; course?: string; semester?: string } | null>(null);
+
   const isStaff = roles.data?.some((r) => r !== "student");
   const isCoord = roles.data?.some((r) => r === "coordinator" || r === "dean");
 
@@ -144,6 +154,8 @@ function Dashboard() {
     );
   }
 
+  const PUBLIC_ORIGIN = "https://build-your-dreams-139.lovable.app";
+
   return (
     <main className="min-h-screen bg-background">
       <header className="mx-auto flex max-w-5xl items-center justify-between px-6 py-5">
@@ -234,24 +246,35 @@ function Dashboard() {
                   <div>
                     <div className="font-medium">{s.name}</div>
                     <div className="text-xs text-muted-foreground">{[s.code, s.course, s.semester].filter(Boolean).join(" · ")}</div>
-                    <div className="mt-1 flex items-center gap-1.5">
-                      <KeyRound className="h-3 w-3 text-muted-foreground" />
-                      <span className="text-xs text-muted-foreground">Activation Code:</span>
-                      <code className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-xs font-semibold text-primary">
-                        {displayActCode}
-                      </code>
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <div className="flex items-center gap-1 text-xs">
+                        <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
+                        <code className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-xs font-semibold text-primary">
+                          {displayActCode}
+                        </code>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          className="h-5 w-5 p-0"
+                          title="Copy activation code"
+                          onClick={() => {
+                            navigator.clipboard.writeText(displayActCode);
+                            toast.success(`Copied code: ${displayActCode}`);
+                          }}
+                        >
+                          <Copy className="h-3 w-3 text-muted-foreground hover:text-foreground" />
+                        </Button>
+                      </div>
+
                       <Button
                         type="button"
-                        size="icon"
-                        variant="ghost"
-                        className="h-5 w-5 p-0"
-                        title="Copy activation code"
-                        onClick={() => {
-                          navigator.clipboard.writeText(displayActCode);
-                          toast.success(`Copied code: ${displayActCode}`);
-                        }}
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs font-medium gap-1 px-2"
+                        onClick={() => setQrSubject(s)}
                       >
-                        <Copy className="h-3 w-3 text-muted-foreground hover:text-foreground" />
+                        <QrCode className="h-3 w-3 text-primary" /> Activation QR
                       </Button>
                     </div>
                   </div>
@@ -284,6 +307,55 @@ function Dashboard() {
           </ul>
         </section>
       </div>
+
+      {/* Modal Dialog for Student Activation QR Code */}
+      <Dialog open={!!qrSubject} onOpenChange={(open) => !open && setQrSubject(null)}>
+        {qrSubject && (
+          <DialogContent className="max-w-md text-center">
+            <DialogHeader className="text-center sm:text-center">
+              <DialogTitle className="text-xl font-bold">{qrSubject.name}</DialogTitle>
+              <DialogDescription>
+                Student Account Activation QR Code
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="my-4 flex flex-col items-center">
+              <div className="rounded-xl bg-card p-4 border shadow-sm">
+                <QRCodeSVG
+                  value={`${PUBLIC_ORIGIN}/activate?code=${qrSubject.code}`}
+                  size={240}
+                  level="M"
+                />
+              </div>
+
+              <div className="mt-4 flex flex-col items-center gap-1">
+                <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Activation Code
+                </span>
+                <div className="flex items-center gap-2">
+                  <code className="rounded-md bg-primary/10 px-3 py-1 font-mono text-xl font-bold text-primary tracking-wider">
+                    {qrSubject.code}
+                  </code>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      navigator.clipboard.writeText(qrSubject.code);
+                      toast.success(`Copied activation code: ${qrSubject.code}`);
+                    }}
+                  >
+                    <Copy className="mr-1 h-3.5 w-3.5" /> Copy
+                  </Button>
+                </div>
+              </div>
+
+              <p className="mt-4 text-xs text-muted-foreground max-w-xs">
+                Students can point their camera at this QR code to open the Student Activation page pre-filled with this code!
+              </p>
+            </div>
+          </DialogContent>
+        )}
+      </Dialog>
     </main>
   );
 }

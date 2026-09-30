@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
 import { activateStudent } from "@/lib/activate.functions";
@@ -19,7 +19,10 @@ import {
 import { KeyRound, User, GraduationCap, Calendar, Hash, Lock } from "lucide-react";
 
 export const Route = createFileRoute("/activate")({
-  validateSearch: z.object({ next: z.string().optional() }),
+  validateSearch: z.object({
+    next: z.string().optional(),
+    code: z.string().optional(),
+  }),
   head: () => ({
     meta: [
       { title: "Student Activation — ScanMark" },
@@ -37,18 +40,24 @@ const COURSE_OPTIONS = ["Msc Cybersecurity", "Msc DFIS", "M.Tech AIds"] as const
 const SEMESTER_OPTIONS = ["sem1", "sem2", "sem3", "sem4"] as const;
 
 function Activate() {
-  const { next } = Route.useSearch();
+  const { next, code: urlCode } = Route.useSearch();
   const nav = useNavigate();
   const activate = useServerFn(activateStudent);
   const [fullName, setFullName] = useState("");
   const [stream, setStream] = useState<string>("");
   const [semester, setSemester] = useState<string>("");
   const [enr, setEnr] = useState("");
-  const [code, setCode] = useState("");
+  const [code, setCode] = useState(urlCode ? urlCode.toUpperCase() : "");
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    if (urlCode) {
+      setCode(urlCode.toUpperCase());
+    }
+  }, [urlCode]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -130,7 +139,7 @@ function Activate() {
             <div>
               <h1 className="text-2xl font-semibold">Activate Account</h1>
               <p className="text-sm text-muted-foreground">
-                Enter your details and the Activation Code provided by your teacher.
+                Enter your details and the Activation Code provided by your teacher or scanned via QR code.
               </p>
             </div>
 
@@ -207,9 +216,9 @@ function Activate() {
                 maxLength={30}
                 value={code}
                 onChange={(e) => setCode(e.target.value.toUpperCase())}
-                className="font-mono uppercase tracking-wider"
+                className="font-mono uppercase tracking-wider font-semibold text-primary"
               />
-              <p className="text-xs text-muted-foreground">Ask your subject teacher for this code.</p>
+              <p className="text-xs text-muted-foreground">Scan the teacher's activation QR code or enter code manually.</p>
             </div>
 
             <div className="space-y-2">
