@@ -136,11 +136,50 @@ export const activateStudent = createServerFn({ method: "POST" })
     const uid = created.user.id;
     await supabaseAdmin.from("user_roles").upsert({ user_id: uid, role: "student" }, { onConflict: "user_id,role" });
     await supabaseAdmin.from("students").update({ user_id: uid, activated_at: new Date().toISOString() }).eq("id", stId);
-    await supabaseAdmin.from("student_devices").insert({ student_id: stId, token_hash: sha(data.deviceToken), ua_hash: sha(data.ua) });
+    await supabaseAdmin.from("student_devices").insert({ student_id: stId, token_hash: sha(data.deviceToken), ua_hash: sha(data.ua), active: true });
 
     if (studentIdFromActivation) {
       await supabaseAdmin.from("student_activation").delete().eq("student_id", studentIdFromActivation);
     }
+
+    return { ok: true as const };
+  });
+
+export const registerStudentDevice = createServerFn({ method: "POST" })
+  .inputValidator((d) =>
+    z.object({
+      deviceToken: z.string().min(16).max(128),
+      ua: z.string().max(500),
+    }).parse(d),
+  )
+  .handler(async ({ data }) => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { getRequest } = await import("@tanstack/react-start/server");
+    const request = getRequest();
+
+    const authHeader = request?.headers?.get("authorization");
+    if (!authHeader) return { ok: false as const, error: "Please sign in first." };
+
+    const token = authHeader.replace("Bearer ", "");
+    const { data: userData } = await supabaseAdmin.auth.getUser(token);
+    if (!userData.user) return { ok: false as const, error: "Unauthorized user." };
+
+    const { data: st } = await supabaseAdmin
+      .from("students")
+      .select("id")
+      .eq("user_id", userData.user.id)
+      .maybeSingle();
+
+    if (!st) return { ok: false as const, error: "Student record not found." };
+
+    // Register current device
+    await supabaseAdmin.from("student_devices").update({ active: false }).eq("student_id", st.id);
+    await supabaseAdmin.from("student_devices").insert({
+      student_id: st.id,
+      token_hash: sha(data.deviceToken),
+      ua_hash: sha(data.ua),
+      active: true,
+    });
 
     return { ok: true as const };
   });

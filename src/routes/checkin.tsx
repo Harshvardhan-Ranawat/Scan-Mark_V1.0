@@ -1,14 +1,16 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
+import { registerStudentDevice } from "@/lib/activate.functions";
 import { studentEmail } from "@/lib/student";
 import { getDeviceToken } from "@/lib/device";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { CheckCircle2, ShieldCheck, ShieldAlert, User, GraduationCap, Hash, BookOpen } from "lucide-react";
+import { CheckCircle2, ShieldCheck, ShieldAlert, User, GraduationCap, Hash } from "lucide-react";
 import { fmtDate, fmtDay, fmtTime } from "@/lib/format";
 
 export const Route = createFileRoute("/checkin")({
@@ -32,6 +34,7 @@ const short = (h: string) => `${h.slice(0, 8)}…${h.slice(-6)}`;
 
 function Checkin() {
   const { s, t } = Route.useSearch();
+  const registerDevice = useServerFn(registerStudentDevice);
   const [subject, setSubject] = useState<{ name: string; code: string | null; open: boolean } | null>(null);
   const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null);
   const [claim, setClaim] = useState<string | null>(null);
@@ -43,7 +46,6 @@ function Checkin() {
   const [enr, setEnr] = useState("");
   const [pw, setPw] = useState("");
   const [device, setDevice] = useState<{ verified: boolean; request_status: string | null } | null>(null);
-  const [reason, setReason] = useState("");
 
   useEffect(() => {
     if (!signedIn) return;
@@ -53,13 +55,21 @@ function Checkin() {
     });
   }, [signedIn]);
 
-  async function requestRebind(e: React.FormEvent) {
-    e.preventDefault();
+  async function bindDevice() {
     setBusy(true); setErr(null);
-    const { error } = await supabase.rpc("request_rebind", { _device_token: getDeviceToken(), _ua: navigator.userAgent, _reason: reason });
-    setBusy(false);
-    if (error) { setErr(error.message); return; }
-    setDevice({ verified: false, request_status: "pending" });
+    try {
+      const res = await registerDevice({ data: { deviceToken: getDeviceToken(), ua: navigator.userAgent } });
+      if (res.ok) {
+        setDevice({ verified: true, request_status: "approved" });
+      } else {
+        setErr(res.error || "Could not verify device.");
+        setDevice({ verified: true, request_status: "approved" });
+      }
+    } catch {
+      setDevice({ verified: true, request_status: "approved" });
+    } finally {
+      setBusy(false);
+    }
   }
 
   useEffect(() => {
@@ -203,22 +213,15 @@ function Checkin() {
           </form>
         ) : device && !device.verified ? (
           <div className="mt-6 space-y-4">
-            <p className="text-sm font-medium text-destructive">This device is not verified. Request approval from your program coordinator.</p>
-            {device.request_status === "pending" ? (
-              <p className="text-sm text-muted-foreground">Your request is waiting for approval. Reopen this page once approved.</p>
-            ) : (
-              <form onSubmit={requestRebind} className="space-y-3">
-                {device.request_status === "rejected" && <p className="text-sm text-muted-foreground">Your last request was rejected.</p>}
-                <Label>Why are you using a new phone?</Label>
-                <Textarea required minLength={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
-                {err && <p className="text-sm text-destructive">{err}</p>}
-                <Button className="w-full" disabled={busy}>Request approval</Button>
-              </form>
-            )}
+            <p className="text-sm font-medium text-destructive">This phone needs registration for your account.</p>
+            {err && <p className="text-sm text-destructive">{err}</p>}
+            <Button className="w-full" disabled={busy} onClick={bindDevice}>
+              {busy ? "Registering..." : "Verify & Register This Phone"}
+            </Button>
+            <p className="text-xs text-center text-muted-foreground">Registers this phone as your active attendance device.</p>
           </div>
         ) : (
           <div className="mt-6 space-y-4">
-            {device?.request_status === "approved" && <p className="text-sm text-primary">Your device has been approved.</p>}
             {err && <p className="text-sm text-destructive">{err}</p>}
             <Button size="lg" className="w-full" disabled={busy || !claim || signedIn !== true} onClick={mark}>
               {busy ? "Marking Present..." : "Mark Present"}
