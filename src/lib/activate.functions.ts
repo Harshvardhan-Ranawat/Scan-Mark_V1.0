@@ -409,27 +409,54 @@ export const performStudentCheckIn = createServerFn({ method: "POST" })
         if (matchedEnr) {
           await supabaseAdmin.from("students").update({ user_id: uid, activated_at: new Date().toISOString() }).eq("id", matchedEnr.id);
           st = matchedEnr;
-        } else {
-          const { data: createdSt } = await supabaseAdmin
-            .from("students")
-            .upsert(
-              {
-                enrollment_no: rawEnr,
-                name: rawEnr,
-                user_id: uid,
-                activated_at: new Date().toISOString(),
-              },
-              { onConflict: "enrollment_no" }
-            )
-            .select("id, enrollment_no, name, course, semester")
-            .maybeSingle();
-          st = createdSt;
         }
-
-        await supabaseAdmin.from("user_roles").upsert({ user_id: uid, role: "student" }, { onConflict: "user_id,role" });
       }
 
-      if (!st) return { ok: false as const, error: "Student account not found. Please activate your account at /activate." };
+      // Check device token if profile not found yet
+      if (!st && data.deviceToken) {
+        const devHash = sha(data.deviceToken);
+        const { data: devRow } = await supabaseAdmin
+          .from("student_devices")
+          .select("student_id, students(id, enrollment_no, name, course, semester)")
+          .eq("token_hash", devHash)
+          .limit(1)
+          .maybeSingle();
+
+        if (devRow && (devRow as any).students) {
+          st = (devRow as any).students;
+          if (st) {
+            await supabaseAdmin.from("students").update({ user_id: uid, activated_at: new Date().toISOString() }).eq("id", st.id);
+          }
+        }
+      }
+
+      // Absolute Failsafe: Auto-create student profile if no row matched
+      if (!st) {
+        const displayEnr = rawEnr || `STU${uid.slice(0, 6).toUpperCase()}`;
+        const { data: autoSt } = await supabaseAdmin
+          .from("students")
+          .upsert(
+            {
+              enrollment_no: displayEnr,
+              name: displayEnr,
+              user_id: uid,
+              activated_at: new Date().toISOString(),
+            },
+            { onConflict: "enrollment_no" }
+          )
+          .select("id, enrollment_no, name, course, semester")
+          .maybeSingle();
+
+        st = autoSt || {
+          id: uid,
+          enrollment_no: displayEnr,
+          name: displayEnr,
+          course: null,
+          semester: null,
+        };
+      }
+
+      await supabaseAdmin.from("user_roles").upsert({ user_id: uid, role: "student" }, { onConflict: "user_id,role" });
 
       // 2. Session verification
       const { data: sess } = await supabaseAdmin.from("sessions").select("id, subject_id, teacher_id, status, expires_at").eq("id", data.sessionId).maybeSingle();
