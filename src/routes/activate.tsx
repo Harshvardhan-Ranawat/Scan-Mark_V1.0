@@ -89,21 +89,62 @@ function Activate() {
         setErr(r.error);
         return;
       }
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data: signData, error: signInErr } = await supabase.auth.signInWithPassword({
         email: studentEmail(enr),
         password: pw,
       });
-      if (error) {
-        setErr(error.message);
+      if (signInErr) {
+        setErr(signInErr.message);
         return;
       }
+
+      try {
+        localStorage.setItem("scanmark_student_profile", JSON.stringify({
+          enrollment_no: enr.toUpperCase().trim(),
+          name: fullName.trim(),
+          course: stream.trim(),
+          semester: semester.trim(),
+          password: pw,
+          email: studentEmail(enr),
+        }));
+      } catch {}
+
+      // If server needed client-side profile linking due to missing service key / RLS
+      if ((r as any).requiresClientLink && signData.user?.id) {
+        const uid = signData.user.id;
+        const stData = (r as any).studentData;
+
+        // Upsert student record as authenticated user
+        const { data: stRec } = await supabase
+          .from("students")
+          .upsert(
+            {
+              enrollment_no: stData.enr,
+              name: stData.name,
+              course: stData.stream,
+              semester: stData.semester,
+              user_id: uid,
+              activated_at: new Date().toISOString(),
+            },
+            { onConflict: "enrollment_no" }
+          )
+          .select("id")
+          .maybeSingle();
+
+        const stId = stRec?.id;
+        if (stId) {
+          await supabase.from("student_subjects").upsert({ student_id: stId, subject_code: stData.subjectCode }, { onConflict: "student_id,subject_code" });
+          await supabase.from("user_roles").upsert({ user_id: uid, role: "student" }, { onConflict: "user_id,role" });
+        }
+      }
+
       if (next && next.startsWith("/")) {
         window.location.assign(next);
         return;
       }
       setDone(true);
-    } catch {
-      setErr("Something went wrong. Check your details and try again.");
+    } catch (e: any) {
+      setErr(e?.message || "Something went wrong. Check your details and try again.");
     } finally {
       setBusy(false);
     }

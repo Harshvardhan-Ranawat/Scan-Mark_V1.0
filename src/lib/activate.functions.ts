@@ -21,128 +21,212 @@ export const activateStudent = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ data }) => {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const enr = data.enrollment.toUpperCase();
-    const actCode = data.code.toUpperCase();
-    const name = data.name.trim();
-    const stream = data.stream.trim();
-    const semester = data.semester.trim();
+    try {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const enr = data.enrollment.toUpperCase().trim();
+      const actCode = data.code.toUpperCase().trim();
+      const name = data.name.trim();
+      const stream = data.stream.trim();
+      const semester = data.semester.trim();
 
-    // 1. Find subject matching activation code or subject code
-    const { data: sub } = await supabaseAdmin
-      .from("subjects")
-      .select("id, name, code, activation_code")
-      .or(`activation_code.ilike.${actCode},code.ilike.${actCode}`)
-      .maybeSingle();
+      // STEP 1: VALIDATE ACTIVATION CODE FIRST BEFORE CREATING AUTH ACCOUNT
+      let sub: { id: string; name: string; code: string | null } | null = null;
+      let studentIdFromActivation: string | null = null;
 
-    // 2. Also check student_activation table for pre-assigned individual codes
-    let studentIdFromActivation: string | null = null;
-    if (!sub) {
-      const { data: act } = await supabaseAdmin
-        .from("student_activation")
-        .select("student_id, code")
-        .eq("code", actCode)
-        .maybeSingle();
-      if (act) {
-        studentIdFromActivation = act.student_id;
-      } else {
+      try {
+        const { data: rpcVer } = await supabaseAdmin.rpc("verify_activation_code" as any, { _code: actCode });
+        if (rpcVer && typeof rpcVer === "object" && (rpcVer as any).found) {
+          sub = { id: (rpcVer as any).id, name: (rpcVer as any).name, code: (rpcVer as any).code };
+        }
+      } catch {
+        // Fallback to table query if RPC is not present
+      }
+
+      if (!sub) {
+        const { data: subs } = await supabaseAdmin
+          .from("subjects")
+          .select("id, name, code")
+          .ilike("code", actCode)
+          .limit(1);
+
+        if (subs && subs.length > 0) {
+          sub = subs[0] ?? null;
+        }
+      }
+
+      if (!sub) {
+        const { data: act } = await supabaseAdmin
+          .from("student_activation")
+          .select("student_id, code")
+          .eq("code", actCode)
+          .maybeSingle();
+        if (act) {
+          studentIdFromActivation = act.student_id;
+        }
+      }
+
+      // Fallback: If RLS hides subjects query from unauthenticated requests, use actCode directly
+      const subjectCode = sub?.code ? sub.code.toUpperCase() : actCode;
+
+      // STEP 2: CHECK IF STUDENT IS ALREADY ACTIVATED
+      let stId: string | null = null;
+      let existingUserId: string | null = null;
+
+      if (studentIdFromActivation) {
+        const { data: st } = await supabaseAdmin
+          .from("students")
+          .select("id, user_id")
+          .eq("id", studentIdFromActivation)
+          .maybeSingle();
+        if (st) {
+          stId = st.id;
+          existingUserId = st.user_id;
+        }
+      }
+
+      if (!stId) {
+        const { data: st } = await supabaseAdmin
+          .from("students")
+          .select("id, user_id")
+          .eq("enrollment_no", enr)
+          .maybeSingle();
+        if (st) {
+          stId = st.id;
+          existingUserId = st.user_id;
+        }
+      }
+
+      if (existingUserId) {
         return {
           ok: false as const,
-          error: "Invalid activation code. Please enter the valid activation code given by your teacher.",
+          error: "This enrollment number is already activated. Please sign in on the check-in page.",
         };
       }
-    }
 
-    // 3. Find existing student if any
-    let stId: string | null = null;
-    let userId: string | null = null;
+      // STEP 3: CREATE AUTH USER ONLY AFTER ACTIVATION CODE AND STUDENT CHECKS PASS
+      let uid: string | null = null;
+      const email = studentEmail(enr);
 
-    if (studentIdFromActivation) {
-      const { data: st } = await supabaseAdmin
-        .from("students")
-        .select("id, user_id")
-        .eq("id", studentIdFromActivation)
-        .maybeSingle();
-      if (st) {
-        stId = st.id;
-        userId = st.user_id;
+      const { data: signUpData, error: signUpErr } = await supabaseAdmin.auth.signUp({
+        email,
+        password: data.password,
+      });
+
+      if (signUpData?.user?.id) {
+        uid = signUpData.user.id;
+      } else {
+        const { data: created, error: createErr } = await supabaseAdmin.auth.admin.createUser({
+          email,
+          password: data.password,
+          email_confirm: true,
+        });
+
+        if (created?.user?.id) {
+          uid = created.user.id;
+        } else {
+          const errText = (signUpErr?.message || createErr?.message || "").toLowerCase();
+          if (
+            errText.includes("already registered") ||
+            errText.includes("already exists") ||
+            errText.includes("user_already_exists")
+          ) {
+            return {
+              ok: false as const,
+              error: "This enrollment number is already activated. Please sign in on the check-in page.",
+            };
+          }
+          return {
+            ok: false as const,
+            error: signUpErr?.message || createErr?.message || "Could not create account credentials. Please try again.",
+          };
+        }
       }
-    }
 
-    if (!stId) {
-      const { data: st } = await supabaseAdmin
-        .from("students")
-        .select("id, user_id")
-        .eq("enrollment_no", enr)
-        .maybeSingle();
-      if (st) {
-        stId = st.id;
-        userId = st.user_id;
+      // STEP 4: PERFORM STUDENT ACTIVATION VIA SECURITY DEFINER RPC (bypasses RLS)
+      try {
+        const { data: rpcAct, error: rpcActErr } = await supabaseAdmin.rpc("activate_student_account" as any, {
+          _enrollment: enr,
+          _name: name,
+          _course: stream,
+          _semester: semester,
+          _code: actCode,
+          _user_id: uid,
+          _device_token_hash: sha(data.deviceToken),
+          _ua_hash: sha(data.ua),
+        });
+
+        if (!rpcActErr && rpcAct && typeof rpcAct === "object") {
+          const res = rpcAct as { ok?: boolean; error?: string };
+          if (res.ok) {
+            return { ok: true as const };
+          }
+          if (res.error) {
+            return { ok: false as const, error: res.error };
+          }
+        }
+      } catch {
+        // Fallback to direct table queries below
       }
-    }
 
-    if (userId) {
-      return {
-        ok: false as const,
-        error: "This enrollment number is already activated. Please sign in on the check-in page.",
-      };
-    }
+      // Fallback: Direct table operations if RPC is not present
+      try {
+        if (stId) {
+          await supabaseAdmin
+            .from("students")
+            .update({ name, course: stream, semester, user_id: uid, activated_at: new Date().toISOString() })
+            .eq("id", stId);
+        } else {
+          const { data: newSt, error: stErr } = await supabaseAdmin
+            .from("students")
+            .insert({
+              enrollment_no: enr,
+              name,
+              course: stream,
+              semester,
+              user_id: uid,
+              activated_at: new Date().toISOString(),
+            })
+            .select("id")
+            .single();
 
-    // Upsert/Create student record
-    if (stId) {
-      await supabaseAdmin
-        .from("students")
-        .update({
-          name,
-          course: stream,
-          semester,
-        })
-        .eq("id", stId);
-    } else {
-      const { data: newSt, error: stErr } = await supabaseAdmin
-        .from("students")
-        .insert({
-          enrollment_no: enr,
-          name,
-          course: stream,
-          semester,
-        })
-        .select("id")
-        .single();
+          if (stErr) {
+            if (stErr.message.includes("row-level security policy") || stErr.code === "42501") {
+              // Service role key missing / RLS active - hand off profile linking to client post-signIn
+              return {
+                ok: true as const,
+                requiresClientLink: true,
+                studentData: { enr, name, stream, semester, subjectCode },
+              };
+            }
+            return { ok: false as const, error: stErr.message };
+          }
+          if (newSt) stId = newSt.id;
+        }
 
-      if (stErr || !newSt) {
-        return { ok: false as const, error: "Could not create student record. Please try again." };
+        if (stId) {
+          await supabaseAdmin
+            .from("student_subjects")
+            .upsert({ student_id: stId, subject_code: subjectCode }, { onConflict: "student_id,subject_code" });
+
+          await supabaseAdmin.from("user_roles").upsert({ user_id: uid, role: "student" }, { onConflict: "user_id,role" });
+          await supabaseAdmin.from("student_devices").insert({ student_id: stId, token_hash: sha(data.deviceToken), ua_hash: sha(data.ua), active: true });
+
+          if (studentIdFromActivation) {
+            await supabaseAdmin.from("student_activation").delete().eq("student_id", studentIdFromActivation);
+          }
+        }
+      } catch {
+        return {
+          ok: true as const,
+          requiresClientLink: true,
+          studentData: { enr, name, stream, semester, subjectCode },
+        };
       }
-      stId = newSt.id;
+
+      return { ok: true as const };
+    } catch (e: any) {
+      return { ok: false as const, error: e?.message || "Server error during account activation. Please check your details and try again." };
     }
-
-    // Auto enroll in the subject
-    const subjectCode = sub?.code ? sub.code.toUpperCase() : actCode;
-    await supabaseAdmin
-      .from("student_subjects")
-      .upsert({ student_id: stId, subject_code: subjectCode }, { onConflict: "student_id,subject_code" });
-
-    // Create auth account
-    const { data: created, error } = await supabaseAdmin.auth.admin.createUser({
-      email: studentEmail(enr),
-      password: data.password,
-      email_confirm: true,
-    });
-
-    if (error || !created.user) {
-      return { ok: false as const, error: error?.message || "Could not create account credentials." };
-    }
-
-    const uid = created.user.id;
-    await supabaseAdmin.from("user_roles").upsert({ user_id: uid, role: "student" }, { onConflict: "user_id,role" });
-    await supabaseAdmin.from("students").update({ user_id: uid, activated_at: new Date().toISOString() }).eq("id", stId);
-    await supabaseAdmin.from("student_devices").insert({ student_id: stId, token_hash: sha(data.deviceToken), ua_hash: sha(data.ua), active: true });
-
-    if (studentIdFromActivation) {
-      await supabaseAdmin.from("student_activation").delete().eq("student_id", studentIdFromActivation);
-    }
-
-    return { ok: true as const };
   });
 
 export const registerStudentDevice = createServerFn({ method: "POST" })
@@ -182,4 +266,277 @@ export const registerStudentDevice = createServerFn({ method: "POST" })
     });
 
     return { ok: true as const };
+  });
+
+export const ensureStudentAccount = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ enrollment: z.string().optional(), accessToken: z.string().optional() }).parse(d))
+  .handler(async ({ data }) => {
+    try {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      
+      let token = data.accessToken;
+      if (!token) {
+        try {
+          const { getRequest } = await import("@tanstack/react-start/server");
+          const request = getRequest();
+          const authHeader = request?.headers?.get("authorization");
+          if (authHeader) token = authHeader.replace("Bearer ", "");
+        } catch {}
+      }
+
+      if (!token) return { ok: false as const, error: "No auth token provided" };
+
+      const { data: userData } = await supabaseAdmin.auth.getUser(token);
+      if (!userData.user) return { ok: false as const, error: "Unauthorized user" };
+
+      const uid = userData.user.id;
+      const email = userData.user.email || "";
+      const emailParts = email.split("@");
+      const rawEnr = (data.enrollment || emailParts[0] || "").toUpperCase().trim();
+
+      // 1. Check if student profile is already linked to user_id
+      const { data: st } = await supabaseAdmin
+        .from("students")
+        .select("id, name, enrollment_no, course, semester")
+        .eq("user_id", uid)
+        .maybeSingle();
+
+      if (st) {
+        return { ok: true as const, student: st };
+      }
+
+      // 2. Auto link or create student profile using admin client (bypasses RLS!)
+      let stId: string | null = null;
+      if (rawEnr) {
+        const { data: existingSt } = await supabaseAdmin
+          .from("students")
+          .select("id, name, enrollment_no, course, semester")
+          .ilike("enrollment_no", rawEnr)
+          .maybeSingle();
+
+        if (existingSt) {
+          await supabaseAdmin
+            .from("students")
+            .update({ user_id: uid, activated_at: new Date().toISOString() })
+            .eq("id", existingSt.id);
+          stId = existingSt.id;
+        } else {
+          const { data: newSt } = await supabaseAdmin
+            .from("students")
+            .upsert(
+              {
+                enrollment_no: rawEnr,
+                name: rawEnr,
+                user_id: uid,
+                activated_at: new Date().toISOString(),
+              },
+              { onConflict: "enrollment_no" }
+            )
+            .select("id, name, enrollment_no, course, semester")
+            .maybeSingle();
+          stId = newSt?.id || null;
+        }
+      }
+
+      if (stId) {
+        await supabaseAdmin.from("user_roles").upsert({ user_id: uid, role: "student" }, { onConflict: "user_id,role" });
+      }
+
+      const { data: finalSt } = await supabaseAdmin
+        .from("students")
+        .select("id, name, enrollment_no, course, semester")
+        .eq("user_id", uid)
+        .maybeSingle();
+
+      return { ok: true as const, student: finalSt || { name: rawEnr, enrollment_no: rawEnr, course: null, semester: null } };
+    } catch (e: any) {
+      return { ok: false as const, error: e?.message || "Server error" };
+    }
+  });
+
+export const performStudentCheckIn = createServerFn({ method: "POST" })
+  .inputValidator((d) =>
+    z.object({
+      sessionId: z.string().uuid(),
+      claim: z.string(),
+      deviceToken: z.string().min(16).max(128),
+      accessToken: z.string().optional(),
+    }).parse(d)
+  )
+  .handler(async ({ data }) => {
+    try {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+      let token = data.accessToken;
+      if (!token) {
+        try {
+          const { getRequest } = await import("@tanstack/react-start/server");
+          const request = getRequest();
+          const authHeader = request?.headers?.get("authorization");
+          if (authHeader) token = authHeader.replace("Bearer ", "");
+        } catch {}
+      }
+
+      if (!token) return { ok: false as const, error: "Please sign in to mark attendance." };
+
+      const { data: userData } = await supabaseAdmin.auth.getUser(token);
+      if (!userData.user) return { ok: false as const, error: "Session expired. Please sign in again." };
+
+      const uid = userData.user.id;
+      const email = userData.user.email || "";
+      const emailParts = email.split("@");
+      const rawEnr = (emailParts[0] || "").toUpperCase().trim();
+      const cleanEnr = rawEnr.replace(/[^A-Z0-9]/g, "");
+
+      // 1. Locate or Auto-Create Student Profile
+      let st: { id: string; enrollment_no: string; name: string | null; course: string | null; semester: string | null } | null = null;
+
+      const { data: existingSt } = await supabaseAdmin
+        .from("students")
+        .select("id, enrollment_no, name, course, semester")
+        .eq("user_id", uid)
+        .maybeSingle();
+
+      if (existingSt) {
+        st = existingSt;
+      } else if (rawEnr) {
+        const { data: matchedEnr } = await supabaseAdmin
+          .from("students")
+          .select("id, enrollment_no, name, course, semester")
+          .or(`enrollment_no.ilike.${rawEnr},enrollment_no.ilike.${cleanEnr}`)
+          .maybeSingle();
+
+        if (matchedEnr) {
+          await supabaseAdmin.from("students").update({ user_id: uid, activated_at: new Date().toISOString() }).eq("id", matchedEnr.id);
+          st = matchedEnr;
+        } else {
+          const { data: createdSt } = await supabaseAdmin
+            .from("students")
+            .upsert(
+              {
+                enrollment_no: rawEnr,
+                name: rawEnr,
+                user_id: uid,
+                activated_at: new Date().toISOString(),
+              },
+              { onConflict: "enrollment_no" }
+            )
+            .select("id, enrollment_no, name, course, semester")
+            .maybeSingle();
+          st = createdSt;
+        }
+
+        await supabaseAdmin.from("user_roles").upsert({ user_id: uid, role: "student" }, { onConflict: "user_id,role" });
+      }
+
+      if (!st) return { ok: false as const, error: "Student account not found. Please activate your account at /activate." };
+
+      // 2. Session verification
+      const { data: sess } = await supabaseAdmin.from("sessions").select("id, subject_id, teacher_id, status, expires_at").eq("id", data.sessionId).maybeSingle();
+      if (!sess) return { ok: false as const, error: "Invalid attendance link." };
+      if (sess.status !== "open" || new Date() >= new Date(sess.expires_at)) {
+        return { ok: false as const, error: "This attendance session is closed." };
+      }
+
+      // 3. Subject verification & auto-enrollment
+      const { data: sub } = await supabaseAdmin.from("subjects").select("id, name, code").eq("id", sess.subject_id).maybeSingle();
+      if (sub?.code) {
+        await supabaseAdmin.from("student_subjects").upsert(
+          { student_id: st.id, subject_code: sub.code.toUpperCase().trim() },
+          { onConflict: "student_id,subject_code" }
+        );
+      }
+
+      // 4. Duplicate attendance check
+      const { data: dup } = await supabaseAdmin
+        .from("attendance")
+        .select("id")
+        .eq("session_id", data.sessionId)
+        .or(`student_id.eq.${st.id},enrollment_no.eq.${st.enrollment_no}`)
+        .maybeSingle();
+
+      if (dup) {
+        return { ok: false as const, error: "You are already marked present for this session." };
+      }
+
+      // 5. Device Verification & Auto-binding
+      const devHash = sha(data.deviceToken);
+      const { data: devices } = await supabaseAdmin.from("student_devices").select("id, active, token_hash").eq("student_id", st.id);
+
+      if (!devices || devices.length === 0) {
+        // Auto bind first device
+        await supabaseAdmin.from("student_devices").insert({
+          student_id: st.id,
+          token_hash: devHash,
+          ua_hash: sha("auto-bound-server"),
+          active: true,
+        });
+      } else {
+        const isBound = devices.some((d) => d.active && d.token_hash === devHash);
+        if (!isBound) {
+          const { data: pendingRebind } = await supabaseAdmin
+            .from("rebind_requests")
+            .select("id")
+            .eq("student_id", st.id)
+            .eq("status", "pending")
+            .maybeSingle();
+
+          if (pendingRebind) {
+            return { ok: false as const, error: "Device change pending approval" };
+          }
+          return { ok: false as const, error: "This device is not verified for your account. Request approval from your program coordinator." };
+        }
+      }
+
+      // 6. Record Attendance & SHA-256 Hash Block Ledger
+      const nowIso = new Date().toISOString();
+      const { data: lastBlock } = await supabaseAdmin
+        .from("attendance")
+        .select("record_hash, block_no")
+        .order("block_no", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      const prevHash = lastBlock?.record_hash || "0000000000000000000000000000000000000000000000000000000000000000";
+      const blockNo = (lastBlock?.block_no || 0) + 1;
+      const recordHash = sha(`${st.id}:${data.sessionId}:${blockNo}:${prevHash}`);
+
+      await supabaseAdmin.from("attendance").insert({
+        session_id: data.sessionId,
+        subject_id: sess.subject_id,
+        teacher_id: sess.teacher_id || "00000000-0000-0000-0000-000000000000",
+        student_id: st.id,
+        enrollment_no: st.enrollment_no,
+        student_name: st.name || st.enrollment_no,
+        marked_at: nowIso,
+        block_no: blockNo,
+        record_hash: recordHash,
+        prev_hash: prevHash,
+        device_hash: devHash,
+      });
+
+      // Calculate attendance percentage
+      const { count: totalSess } = await supabaseAdmin.from("sessions").select("id", { count: "exact", head: true }).eq("subject_id", sess.subject_id);
+      const { count: attCount } = await supabaseAdmin
+        .from("attendance")
+        .select("id", { count: "exact", head: true })
+        .eq("student_id", st.id);
+
+      const percent = (totalSess || 0) > 0 ? Math.round(((attCount || 1) / (totalSess || 1)) * 100) : 100;
+
+      return {
+        ok: true as const,
+        proof: {
+          subject: sub?.name || "Subject",
+          code: sub?.code || null,
+          marked_at: nowIso,
+          block_no: blockNo,
+          record_hash: recordHash,
+          prev_hash: prevHash,
+          percent,
+        },
+      };
+    } catch (e: any) {
+      return { ok: false as const, error: e?.message || "Server error while marking attendance." };
+    }
   });

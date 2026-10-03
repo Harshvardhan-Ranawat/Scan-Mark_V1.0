@@ -10,6 +10,12 @@
 
 ## Phase 2 (section 6)
 - [x] Device binding, re-bind requests, coordinator approval, flags
+- [x] Manual Test Scenario: Device Binding Enforcement Across Devices
+  - 1. Activate student account on Device A (Browser 1 / Standard window).
+  - 2. Attempt check-in as that same student from Device B (Incognito / Different browser with a different device token).
+  - 3. Expected Result: Check-in is blocked server-side with "This device is not verified for your account. Request approval from your program coordinator.", and a security flag (`unverified_device`) is recorded in `device_flags` for the Program Coordinator/Dean. Re-bind request workflow is surfaced on UI.
+  - 4. Submit rebind request on Device B -> verify check-in status shows "Device change pending approval".
+  - 5. Coordinator approves rebind request in `/devices` -> Device B succeeds on check-in, Device A is now rejected.
 
 ## Phase 3 (sections 8–9) — done: approval workflow + ledger_blocks table (genesis, signed blocks, no-edit trigger)
 ## Phase 4 (sections 7, 10, 11): notifications panel, /ledger explorer, My records, verify records/CSV, dean tamper demo

@@ -17,13 +17,8 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
       new Headers(init.headers).forEach((value, key) => headers.set(key, value));
     }
 
-    // New Supabase API keys are opaque strings, not bearer JWTs.
-    if (isNewSupabaseApiKey(supabaseKey)) {
-      const auth = headers.get('Authorization') || headers.get('authorization');
-      if (auth === `Bearer ${supabaseKey}`) {
-        headers.delete('Authorization');
-        headers.delete('authorization');
-      }
+    if (!headers.has('Authorization') && !headers.has('authorization')) {
+      headers.set('Authorization', `Bearer ${supabaseKey}`);
     }
 
     headers.set('apikey', supabaseKey);
