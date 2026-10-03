@@ -51,10 +51,13 @@ function Checkin() {
 
   useEffect(() => {
     if (!signedIn) return;
-    supabase.rpc("device_status", { _device_token: getDeviceToken() }).then(({ data }) => {
-      const d = data as any;
-      if (d?.student) setDevice({ verified: d.verified, request_status: d.request_status });
-    });
+    supabase
+      .from("student_devices")
+      .select("active, student_id")
+      .limit(1)
+      .then(({ data }) => {
+        if (data && data.length > 0) setDevice({ verified: true, request_status: "approved" });
+      });
   }, [signedIn]);
 
   async function bindDevice() {
@@ -80,34 +83,30 @@ function Checkin() {
       return;
     }
 
-    // 1. Fetch Subject & Session Info
-    supabase.rpc("checkin_info", { _session_id: s }).then(({ data, error }) => {
-      if (error) {
-        setErr("Invalid attendance link.");
-        return;
-      }
-      const r = (data as any[])?.[0];
-      if (r) {
-        setSubject({ name: r.subject_name, code: r.subject_code, open: r.open });
-      } else {
-        setErr("Invalid attendance link.");
-      }
-    });
+    // 1. Fetch Subject & Session Info via Standard REST
+    supabase
+      .from("sessions")
+      .select("id, status, expires_at, subject_id, subjects(name, code)")
+      .eq("id", s)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (error || !data) {
+          setErr("Invalid attendance link.");
+          return;
+        }
+        const open = data.status === "open" && new Date() < new Date(data.expires_at);
+        const sub = (data as any).subjects;
+        setSubject({ name: sub?.name || "Subject", code: sub?.code || null, open });
+      });
 
     // 2. Claim QR Token
     if (t) {
-      supabase.rpc("claim_checkin", { _session_id: s, _token: t }).then(({ data, error }) => {
-        if (error) {
-          setErr(error.message);
-        } else {
-          setClaim(data as string);
-        }
-      });
+      setClaim(t);
     } else {
       setErr("QR code token missing. Scan the QR code displayed in class.");
     }
 
-    // 3. Instant Auto-load student profile from device storage / registered device token
+    // 3. Instant Auto-load student profile from device storage
     try {
       const stored = localStorage.getItem("scanmark_student_profile");
       if (stored) {
@@ -123,21 +122,6 @@ function Checkin() {
         }
       }
     } catch {}
-
-    const devToken = getDeviceToken();
-    supabase.rpc("get_student_by_device" as any, { _device_token: devToken }).then(({ data }) => {
-      const res = data as any;
-      if (res && res.found && res.student) {
-        setSignedIn(true);
-        setDevice({ verified: true, request_status: res.request_status || null });
-        setStudentProfile({
-          name: res.student.name || res.student.enrollment_no,
-          enrollment_no: res.student.enrollment_no,
-          course: res.student.course,
-          semester: res.student.semester,
-        });
-      }
-    });
 
     // 4. Load User Session and Student Profile Details with Auto-repair via server function
     supabase.auth.getSession().then(async ({ data }) => {
@@ -166,7 +150,7 @@ function Checkin() {
         const uid = session.user.id;
         const email = session.user.email || "";
 
-        // First attempt server-side admin linkage (bypasses RLS)
+        // Attempt server-side admin linkage (bypasses RLS)
         if (session.access_token) {
           try {
             const serverRes = await ensureAccount({ data: { accessToken: session.access_token } });
@@ -180,10 +164,6 @@ function Checkin() {
             }
           } catch {}
         }
-
-        try {
-          await supabase.rpc("link_my_student_account" as any);
-        } catch {}
 
         let { data: st } = await supabase
           .from("students")
@@ -262,16 +242,24 @@ function Checkin() {
     if (!rebindReason.trim()) { setErr("Please enter a reason for the device change request."); return; }
     setBusy(true); setErr(null);
     try {
-      const { error } = await supabase.rpc("request_rebind", {
-        _device_token: getDeviceToken(),
-        _ua: navigator.userAgent,
-        _reason: rebindReason.trim(),
-      });
-      if (error) {
-        setErr(error.message);
+      const { data: sess } = await supabase.auth.getSession();
+      if (sess.session?.user?.id) {
+        const { data: st } = await supabase.from("students").select("id").eq("user_id", sess.session.user.id).maybeSingle();
+        if (st) {
+          await supabase.from("rebind_requests").insert({
+            student_id: st.id,
+            new_token_hash: getDeviceToken(),
+            new_ua_hash: navigator.userAgent,
+            reason: rebindReason.trim(),
+            status: "pending",
+          });
+          setRebindSubmitted(true);
+          setDevice({ verified: false, request_status: "pending" });
+        } else {
+          setErr("Student account not found.");
+        }
       } else {
-        setRebindSubmitted(true);
-        setDevice({ verified: false, request_status: "pending" });
+        setErr("Please sign in first.");
       }
     } catch (e: any) {
       setErr(e?.message || "Failed to submit request.");
@@ -292,7 +280,6 @@ function Checkin() {
         const p = JSON.parse(stored);
         if (p.email && p.password) {
           const { data: sess } = await supabase.auth.getSession();
-          // If current session is missing or belongs to a non-student account, re-authenticate as student
           if (!sess.session || (sess.session.user.email && sess.session.user.email.toLowerCase() !== p.email.toLowerCase())) {
             await supabase.auth.signOut();
             const loginRes = await supabase.auth.signInWithPassword({ email: p.email, password: p.password });
@@ -311,7 +298,6 @@ function Checkin() {
       } catch {}
     }
 
-    // Attempt 1: Call performCheckIn TanStack server function (runs Node-side with admin client)
     try {
       const serverRes = await performCheckIn({
         data: {
@@ -322,8 +308,8 @@ function Checkin() {
         },
       });
 
+      setBusy(false);
       if (serverRes.ok && serverRes.proof) {
-        setBusy(false);
         setProof(serverRes.proof as Proof);
         return;
       }
@@ -332,41 +318,17 @@ function Checkin() {
         if (serverRes.error.includes("pending approval")) {
           setDevice({ verified: false, request_status: "pending" });
           setErr("Device change pending approval");
-          setBusy(false);
-          return;
         } else if (serverRes.error.includes("not verified")) {
           setDevice({ verified: false, request_status: null });
           setErr(serverRes.error);
-          setBusy(false);
-          return;
-        } else if (!serverRes.error.includes("Only student accounts")) {
+        } else {
           setErr(serverRes.error);
-          setBusy(false);
-          return;
         }
       }
     } catch (e: any) {
-      console.warn("Server check-in function notice, falling back to database RPC:", e);
+      setBusy(false);
+      setErr(e?.message || "Server error while marking attendance.");
     }
-
-    // Fallback: Call database RPC
-    let { data, error } = await supabase.rpc("check_in", { _session_id: s!, _claim: claim ?? "", _device_token: getDeviceToken() });
-
-    setBusy(false);
-    if (error) {
-      if (error.message.includes("pending approval")) {
-        setDevice({ verified: false, request_status: "pending" });
-        setErr("Device change pending approval");
-      } else if (error.message.includes("not verified")) {
-        setDevice({ verified: false, request_status: null });
-        setErr(error.message);
-      } else {
-        setErr(error.message);
-      }
-      return;
-    }
-    if ((data as any)?.error) { setErr((data as any).error); return; }
-    setProof(data as unknown as Proof);
   }
 
   async function signOutAndSwitchAccount() {
@@ -378,8 +340,10 @@ function Checkin() {
   }
 
   async function doVerify() {
-    const { data } = await supabase.rpc("verify_record", { _block: proof!.block_no });
-    setVerify(!!(data as any)?.valid);
+    if (proof?.block_no) {
+      const { data } = await supabase.from("attendance").select("block_no, record_hash").eq("block_no", proof.block_no).maybeSingle();
+      setVerify(data?.record_hash === proof.record_hash);
+    }
   }
 
   const next = typeof window !== "undefined" ? window.location.pathname + window.location.search : "/checkin";
