@@ -273,11 +273,16 @@ function Checkin() {
 
     let accessToken: string | undefined;
 
+    let storedEnr: string | undefined;
+    let storedPw: string | undefined;
+
     // Guaranteed student authentication check before calling check_in
     try {
       const stored = localStorage.getItem("scanmark_student_profile");
       if (stored) {
         const p = JSON.parse(stored);
+        storedEnr = p.enrollment_no;
+        storedPw = p.password;
         if (p.email && p.password) {
           const { data: sess } = await supabase.auth.getSession();
           if (!sess.session || (sess.session.user.email && sess.session.user.email.toLowerCase() !== p.email.toLowerCase())) {
@@ -305,6 +310,8 @@ function Checkin() {
           claim: claim ?? "",
           deviceToken: getDeviceToken(),
           accessToken,
+          enrollment: storedEnr,
+          password: storedPw,
         },
       });
 

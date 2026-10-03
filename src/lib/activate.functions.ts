@@ -361,12 +361,18 @@ export const performStudentCheckIn = createServerFn({ method: "POST" })
       claim: z.string(),
       deviceToken: z.string().min(16).max(128),
       accessToken: z.string().optional(),
+      enrollment: z.string().optional(),
+      password: z.string().optional(),
     }).parse(d)
   )
   .handler(async ({ data }) => {
     try {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
+      let uid: string | null = null;
+      let email: string = "";
+
+      // 1. Try auth token
       let token = data.accessToken;
       if (!token) {
         try {
@@ -377,15 +383,49 @@ export const performStudentCheckIn = createServerFn({ method: "POST" })
         } catch {}
       }
 
-      if (!token) return { ok: false as const, error: "Please sign in to mark attendance." };
+      if (token) {
+        const { data: userData } = await supabaseAdmin.auth.getUser(token);
+        if (userData?.user) {
+          uid = userData.user.id;
+          email = userData.user.email || "";
+        }
+      }
 
-      const { data: userData } = await supabaseAdmin.auth.getUser(token);
-      if (!userData.user) return { ok: false as const, error: "Session expired. Please sign in again." };
+      // 2. Fallback: Try sign in with enrollment + password
+      if (!uid && data.enrollment && data.password) {
+        const signEmail = studentEmail(data.enrollment);
+        const { data: signRes } = await supabaseAdmin.auth.signInWithPassword({
+          email: signEmail,
+          password: data.password,
+        });
 
-      const uid = userData.user.id;
-      const email = userData.user.email || "";
+        if (signRes?.user) {
+          uid = signRes.user.id;
+          email = signRes.user.email || signEmail;
+        }
+      }
+
+      // 3. Failsafe: Search by enrollment number or device token
+      if (!uid && data.enrollment) {
+        const cleanE = data.enrollment.toUpperCase().trim();
+        const { data: matched } = await supabaseAdmin
+          .from("students")
+          .select("id, user_id, enrollment_no")
+          .ilike("enrollment_no", cleanE)
+          .maybeSingle();
+
+        if (matched?.user_id) {
+          uid = matched.user_id;
+          email = studentEmail(matched.enrollment_no);
+        }
+      }
+
+      if (!uid) {
+        return { ok: false as const, error: "Please sign in or activate your account to mark attendance." };
+      }
+
       const emailParts = email.split("@");
-      const rawEnr = (emailParts[0] || "").toUpperCase().trim();
+      const rawEnr = (data.enrollment || emailParts[0] || "").toUpperCase().trim();
       const cleanEnr = rawEnr.replace(/[^A-Z0-9]/g, "");
 
       // 1. Locate or Auto-Create Student Profile
