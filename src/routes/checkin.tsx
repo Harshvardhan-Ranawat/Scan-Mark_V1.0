@@ -84,20 +84,14 @@ function Checkin() {
     }
 
     // 1. Fetch Subject & Session Info via Standard REST
-    supabase
-      .from("sessions")
-      .select("id, status, expires_at, subject_id, subjects(name, code)")
-      .eq("id", s)
-      .maybeSingle()
-      .then(({ data, error }) => {
-        if (error || !data) {
-          setErr("Invalid attendance link.");
-          return;
-        }
-        const open = data.status === "open" && new Date() < new Date(data.expires_at);
-        const sub = (data as any).subjects;
-        setSubject({ name: sub?.name || "Subject", code: sub?.code || null, open });
-      });
+    supabase.rpc("checkin_info", { _session_id: s }).then(({ data, error }) => {
+      const row = Array.isArray(data) ? data[0] : data;
+      if (error || !row) {
+        setErr("Invalid attendance link.");
+        return;
+      }
+      setSubject({ name: row.subject_name || "Subject", code: row.subject_code || null, open: !!row.open });
+    });
 
     // 2. Claim QR Token
     if (t) {
