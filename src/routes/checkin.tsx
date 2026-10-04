@@ -14,7 +14,7 @@ import { CheckCircle2, ShieldCheck, ShieldAlert, User, GraduationCap, Hash } fro
 import { fmtDate, fmtDay, fmtTime } from "@/lib/format";
 
 export const Route = createFileRoute("/checkin")({
-  validateSearch: z.object({ s: z.string().optional(), t: z.string().optional() }),
+  validateSearch: z.object({ s: z.string().optional(), t: z.string().optional(), login: z.string().optional() }),
   head: () => ({
     meta: [
       { title: "Check In — ScanMark" },
@@ -33,7 +33,7 @@ type StudentProfile = { name: string; enrollment_no: string; course?: string | n
 const short = (h: string) => `${h.slice(0, 8)}…${h.slice(-6)}`;
 
 function Checkin() {
-  const { s, t } = Route.useSearch();
+  const { s, t, login } = Route.useSearch();
   const registerDevice = useServerFn(registerStudentDevice);
   const ensureAccount = useServerFn(ensureStudentAccount);
   const performCheckIn = useServerFn(performStudentCheckIn);
@@ -223,6 +223,12 @@ function Checkin() {
       }
     });
   }, [s, t]);
+
+  useEffect(() => {
+    if (signedIn !== false || login) return;
+    const here = window.location.pathname + window.location.search;
+    window.location.replace(`/activate?next=${encodeURIComponent(here)}`);
+  }, [signedIn, login]);
 
   async function signIn(e: React.FormEvent) {
     e.preventDefault();
@@ -433,6 +439,8 @@ function Checkin() {
           </div>
         ) : subject && !subject.open ? (
           <p className="mt-6 text-muted-foreground">This session is closed.</p>
+        ) : signedIn === false && !login ? (
+          <p className="mt-6 text-sm text-muted-foreground">Opening student activation…</p>
         ) : signedIn === false ? (
           <form onSubmit={signIn} className="mt-6 space-y-4">
             <p className="text-sm text-muted-foreground">Sign in once — your session stays active on this device.</p>
