@@ -3,7 +3,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
-import { registerStudentDevice, ensureStudentAccount, performStudentCheckIn } from "@/lib/activate.functions";
+import { registerStudentDevice, ensureStudentAccount, performStudentCheckIn, updateStudentProfile } from "@/lib/activate.functions";
 import { studentEmail } from "@/lib/student";
 import { getDeviceToken } from "@/lib/device";
 import { Textarea } from "@/components/ui/textarea";
@@ -37,6 +37,10 @@ function Checkin() {
   const registerDevice = useServerFn(registerStudentDevice);
   const ensureAccount = useServerFn(ensureStudentAccount);
   const performCheckIn = useServerFn(performStudentCheckIn);
+  const saveProfile = useServerFn(updateStudentProfile);
+  const [pfName, setPfName] = useState("");
+  const [pfCourse, setPfCourse] = useState("");
+  const [pfSem, setPfSem] = useState("");
   const [subject, setSubject] = useState<{ name: string; code: string | null; open: boolean } | null>(null);
   const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null);
   const [claim, setClaim] = useState<string | null>(null);
@@ -84,20 +88,14 @@ function Checkin() {
     }
 
     // 1. Fetch Subject & Session Info via Standard REST
-    supabase
-      .from("sessions")
-      .select("id, status, expires_at, subject_id, subjects(name, code)")
-      .eq("id", s)
-      .maybeSingle()
-      .then(({ data, error }) => {
-        if (error || !data) {
-          setErr("Invalid attendance link.");
-          return;
-        }
-        const open = data.status === "open" && new Date() < new Date(data.expires_at);
-        const sub = (data as any).subjects;
-        setSubject({ name: sub?.name || "Subject", code: sub?.code || null, open });
-      });
+    supabase.rpc("checkin_info", { _session_id: s }).then(({ data, error }) => {
+      const row = Array.isArray(data) ? data[0] : data;
+      if (error || !row) {
+        setErr("Invalid attendance link.");
+        return;
+      }
+      setSubject({ name: row.subject_name || "Subject", code: row.subject_code || null, open: !!row.open });
+    });
 
     // 2. Claim QR Token
     if (t) {
@@ -269,6 +267,29 @@ function Checkin() {
       }
     } catch (e: any) {
       setErr(e?.message || "Failed to submit request.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const needsProfile = !!studentProfile && (!studentProfile.name || studentProfile.name === studentProfile.enrollment_no || !studentProfile.course);
+
+  async function submitProfile(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true); setErr(null);
+    try {
+      const { data: sess } = await supabase.auth.getSession();
+      const token = sess.session?.access_token;
+      if (!token) { setErr("Please sign in again."); return; }
+      const r = await saveProfile({ data: { accessToken: token, name: pfName, course: pfCourse, semester: pfSem } });
+      if (!r.ok) { setErr(r.error); return; }
+      setStudentProfile({ name: r.student.name, enrollment_no: r.student.enrollment_no, course: r.student.course, semester: r.student.semester });
+      try {
+        const stored = JSON.parse(localStorage.getItem("scanmark_student_profile") || "{}");
+        localStorage.setItem("scanmark_student_profile", JSON.stringify({ ...stored, name: r.student.name, course: r.student.course, semester: r.student.semester }));
+      } catch {}
+    } catch (e: any) {
+      setErr(e?.message || "Could not save your details.");
     } finally {
       setBusy(false);
     }
@@ -510,6 +531,27 @@ function Checkin() {
             <Button className="w-full" size="sm" disabled={busy}>
               {busy ? "Submitting Request..." : "Request Device Change Approval"}
             </Button>
+          </form>
+        ) : needsProfile ? (
+          <form onSubmit={submitProfile} className="mt-6 space-y-3">
+            <p className="text-sm font-medium">Complete your details once before marking attendance.</p>
+            <div className="space-y-1"><Label>Full name</Label><Input required minLength={2} maxLength={100} placeholder="e.g. Rahul Sharma" value={pfName} onChange={(e) => setPfName(e.target.value)} /></div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1"><Label>Course</Label>
+                <select required className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={pfCourse} onChange={(e) => setPfCourse(e.target.value)}>
+                  <option value="">Select</option>
+                  {["Msc Cybersecurity", "Msc DFIS", "M.Tech AIds"].map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+              <div className="space-y-1"><Label>Semester</Label>
+                <select required className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={pfSem} onChange={(e) => setPfSem(e.target.value)}>
+                  <option value="">Select</option>
+                  {["sem1", "sem2", "sem3", "sem4"].map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+            </div>
+            {err && <p className="text-sm text-destructive">{err}</p>}
+            <Button className="w-full" disabled={busy}>{busy ? "Saving..." : "Save & continue"}</Button>
           </form>
         ) : (
           <div className="mt-6 space-y-4">
