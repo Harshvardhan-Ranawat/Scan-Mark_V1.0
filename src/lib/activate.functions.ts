@@ -607,3 +607,26 @@ export const performStudentCheckIn = createServerFn({ method: "POST" })
       return { ok: false as const, error: e?.message || "Server error while marking attendance." };
     }
   });
+
+export const updateStudentProfile = createServerFn({ method: "POST" })
+  .inputValidator((d) =>
+    z.object({
+      accessToken: z.string().min(10),
+      name: z.string().trim().min(2).max(100),
+      course: z.string().trim().min(1).max(100),
+      semester: z.string().trim().min(1).max(20),
+    }).parse(d),
+  )
+  .handler(async ({ data }) => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: u } = await supabaseAdmin.auth.getUser(data.accessToken);
+    if (!u.user) return { ok: false as const, error: "Please sign in again." };
+    const { data: st, error } = await supabaseAdmin
+      .from("students")
+      .update({ name: data.name, course: data.course, semester: data.semester })
+      .eq("user_id", u.user.id)
+      .select("name, enrollment_no, course, semester")
+      .maybeSingle();
+    if (error || !st) return { ok: false as const, error: error?.message || "Student record not found." };
+    return { ok: true as const, student: st };
+  });
