@@ -282,6 +282,12 @@ function Activate() {
             <Button className="w-full" disabled={busy}>
               {busy ? "Activating..." : "Activate Account"}
             </Button>
+            {next && next.startsWith("/checkin") && (
+              <p className="text-center text-xs text-muted-foreground">
+                Already registered?{" "}
+                <a href={`${next}${next.includes("?") ? "&" : "?"}login=1`} className="font-semibold text-primary underline">Sign in instead</a>
+              </p>
+            )}
           </form>
         )}
       </div>
