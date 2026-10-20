@@ -1,6 +1,6 @@
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -120,7 +120,7 @@ function Dashboard() {
   }
 
   async function exportSession(id: string, subject: string, created: string) {
-    const { data } = await supabase.from("attendance").select("enrollment_no, student_name, marked_at").eq("session_id", id).order("marked_at");
+    const { data } = await supabase.from("attendance").select("enrollment_no, student_name, marked_at, gps_lat, gps_lng, students(name)").eq("session_id", id).order("marked_at");
     downloadCsv(`${subject}-${fmtDate(created)}.csv`, subject, data ?? []);
   }
 
@@ -160,7 +160,8 @@ function Dashboard() {
     <main className="min-h-screen bg-background">
       <header className="mx-auto flex max-w-5xl items-center justify-between px-6 py-5">
         <span className="font-display text-xl font-bold">ScanMark</span>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <TeacherProfile roles={roles.data ?? []} />
           <Button asChild variant="outline" size="sm"><Link to="/devices"><Smartphone className="mr-2 h-4 w-4" />{isCoord ? "Devices & flags" : "Flags"}</Link></Button>
           {isCoord && <Button asChild variant="outline" size="sm"><Link to="/roster"><Users className="mr-2 h-4 w-4" />Roster</Link></Button>}
           <Button variant="ghost" size="sm" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
@@ -394,5 +395,42 @@ function RoleRequests() {
         </ul>
       </div>
     </section>
+  );
+}
+
+function TeacherProfile({ roles }: { roles: string[] }) {
+  const [user, setUser] = useState<{ email: string; name: string } | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState("");
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => {
+      const u = data.user;
+      if (u) setUser({ email: u.email ?? "", name: (u.user_metadata?.['full_name'] as string) || "" });
+    });
+  }, []);
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    const name = val.trim();
+    if (name.length < 2 || name.length > 100) { toast.error("Enter your full name"); return; }
+    const { error } = await supabase.auth.updateUser({ data: { full_name: name } });
+    if (error) { toast.error(error.message); return; }
+    setUser((u) => (u ? { ...u, name } : u)); setEditing(false); toast.success("Name saved");
+  }
+  if (!user) return null;
+  const label = roles.filter((r) => r !== "student").map((r) => (r === "coordinator" ? "Program coordinator" : (r[0] ?? "").toUpperCase() + r.slice(1))).join(" · ");
+  if (editing) return (
+    <form onSubmit={save} className="flex gap-1">
+      <Input autoFocus className="h-8 w-44" placeholder="Your full name" value={val} onChange={(e) => setVal(e.target.value)} />
+      <Button size="sm" type="submit">Save</Button>
+    </form>
+  );
+  return (
+    <button type="button" onClick={() => { setVal(user.name); setEditing(true); }} className="flex items-center gap-2 rounded-full border bg-card px-3 py-1 text-left" title="Edit your name">
+      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/15 text-xs font-bold text-primary">{(user.name || user.email)[0]?.toUpperCase()}</span>
+      <span className="leading-tight">
+        <span className="block text-sm font-medium">{user.name || "Add your name"}</span>
+        <span className="block text-[11px] text-muted-foreground">{label || user.email}</span>
+      </span>
+    </button>
   );
 }

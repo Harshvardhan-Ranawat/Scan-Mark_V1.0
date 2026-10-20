@@ -1,0 +1,1 @@
+ALTER TABLE public.attendance ADD COLUMN IF NOT EXISTS gps_lat numeric(8,4), ADD COLUMN IF NOT EXISTS gps_lng numeric(8,4);

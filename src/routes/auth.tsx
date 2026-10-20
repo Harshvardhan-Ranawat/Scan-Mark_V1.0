@@ -27,6 +27,7 @@ function AuthPage() {
   const [mode, setMode] = useState<"in" | "up" | "forgot">("in");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [fullName, setFullName] = useState("");
   const [busy, setBusy] = useState(false);
   const [role, setRole] = useState<"faculty" | "coordinator" | "dean">("faculty");
 
@@ -48,7 +49,7 @@ function AuthPage() {
       setMode("in");
     } else {
       const { data, error } = await supabase.auth.signUp({
-        email, password, options: { emailRedirectTo: `${RESET_ORIGIN}/dashboard`, data: { requested_role: role } },
+        email, password, options: { emailRedirectTo: `${RESET_ORIGIN}/dashboard`, data: { requested_role: role, full_name: fullName.trim() } },
       });
       setBusy(false);
       if (error) { toast.error(error.message); return; }
@@ -75,6 +76,9 @@ function AuthPage() {
           <p className="text-sm text-muted-foreground">
             Enter the email you registered with and we'll send you a link to set a new password.
           </p>
+        )}
+        {mode === "up" && (
+          <div className="space-y-2"><Label>Full name</Label><Input required minLength={2} maxLength={100} value={fullName} onChange={(e) => setFullName(e.target.value)} /></div>
         )}
         <div className="space-y-2"><Label>Email</Label><Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>
         {mode !== "forgot" && (

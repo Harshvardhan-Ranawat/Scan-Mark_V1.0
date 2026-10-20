@@ -14,7 +14,7 @@ import { CheckCircle2, ShieldCheck, ShieldAlert, User, GraduationCap, Hash } fro
 import { fmtDate, fmtDay, fmtTime } from "@/lib/format";
 
 export const Route = createFileRoute("/checkin")({
-  validateSearch: z.object({ s: z.string().optional(), t: z.string().optional(), login: z.string().optional() }),
+  validateSearch: z.object({ s: z.string().optional(), t: z.string().optional(), login: z.union([z.string(), z.number()]).optional() }),
   head: () => ({
     meta: [
       { title: "Check In — ScanMark" },
@@ -330,6 +330,13 @@ function Checkin() {
       } catch {}
     }
 
+    let lat: number | undefined, lng: number | undefined;
+    try {
+      const pos = await new Promise<GeolocationPosition>((res, rej) =>
+        navigator.geolocation ? navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true, timeout: 6000 }) : rej(new Error("no gps")));
+      lat = pos.coords.latitude; lng = pos.coords.longitude;
+    } catch {}
+
     try {
       const serverRes = await performCheckIn({
         data: {
@@ -339,6 +346,8 @@ function Checkin() {
           accessToken,
           enrollment: storedEnr,
           password: storedPw,
+          lat,
+          lng,
         },
       });
 

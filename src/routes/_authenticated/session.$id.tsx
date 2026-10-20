@@ -44,7 +44,7 @@ function SessionPage() {
         setEnrolled((en ?? []).map((e: any) => e.students).filter(Boolean));
       }
     }
-    const { data: att } = await supabase.from("attendance").select("enrollment_no, student_name, marked_at, ledger_index, record_hash").eq("session_id", id).order("marked_at", { ascending: false });
+    const { data: att } = await supabase.from("attendance").select("enrollment_no, student_name, marked_at, ledger_index, record_hash, gps_lat, gps_lng, students(name)").eq("session_id", id).order("marked_at", { ascending: false });
     setRows(att ?? []);
   }, [id]);
 
