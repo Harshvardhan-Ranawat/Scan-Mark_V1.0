@@ -8,14 +8,16 @@ export function fmtTime(d: string | Date) {
   return new Date(d).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-export type AttRow = { enrollment_no: string; student_name: string; marked_at: string; ledger_index?: number | null; record_hash?: string | null };
+export type AttRow = { enrollment_no: string; student_name: string; marked_at: string; ledger_index?: number | null; record_hash?: string | null; gps_lat?: number | string | null; gps_lng?: number | string | null; students?: { name: string | null } | null };
 
 export function downloadCsv(filename: string, subject: string, rows: AttRow[]) {
   const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
   const lines = [
-    ["Enrollment No", "Name", "Subject", "Day", "Date", "Time"].join(","),
-    ...rows.map((r) =>
-      [r.enrollment_no, r.student_name, subject, fmtDay(r.marked_at), fmtDate(r.marked_at), fmtTime(r.marked_at)]
+    ["S.No", "Student Name", "Enrollment No", "Subject", "Day", "Date", "Time", "Latitude", "Longitude", "Map Link"].join(","),
+    ...rows.map((r, i) =>
+      [String(i + 1), r.students?.name && r.students.name !== r.enrollment_no ? r.students.name : r.student_name, "\t" + r.enrollment_no, subject, fmtDay(r.marked_at), fmtDate(r.marked_at), fmtTime(r.marked_at),
+        r.gps_lat != null ? String(r.gps_lat) : "Not shared", r.gps_lng != null ? String(r.gps_lng) : "Not shared",
+        r.gps_lat != null && r.gps_lng != null ? `https://maps.google.com/?q=${r.gps_lat},${r.gps_lng}` : ""]
         .map(esc)
         .join(","),
     ),

@@ -363,6 +363,8 @@ export const performStudentCheckIn = createServerFn({ method: "POST" })
       accessToken: z.string().optional(),
       enrollment: z.string().optional(),
       password: z.string().optional(),
+      lat: z.number().min(-90).max(90).optional(),
+      lng: z.number().min(-180).max(180).optional(),
     }).parse(d)
   )
   .handler(async ({ data }) => {
@@ -580,6 +582,8 @@ export const performStudentCheckIn = createServerFn({ method: "POST" })
         record_hash: recordHash,
         prev_hash: prevHash,
         device_hash: devHash,
+        gps_lat: data.lat != null ? Math.round(data.lat * 1e4) / 1e4 : null,
+        gps_lng: data.lng != null ? Math.round(data.lng * 1e4) / 1e4 : null,
       });
 
       // Calculate attendance percentage
