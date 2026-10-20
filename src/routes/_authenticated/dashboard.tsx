@@ -120,7 +120,7 @@ function Dashboard() {
   }
 
   async function exportSession(id: string, subject: string, created: string) {
-    const { data } = await supabase.from("attendance").select("enrollment_no, student_name, marked_at").eq("session_id", id).order("marked_at");
+    const { data } = await supabase.from("attendance").select("enrollment_no, student_name, marked_at, gps_lat, gps_lng, students(name)").eq("session_id", id).order("marked_at");
     downloadCsv(`${subject}-${fmtDate(created)}.csv`, subject, data ?? []);
   }
 
