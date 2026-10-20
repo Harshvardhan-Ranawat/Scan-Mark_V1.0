@@ -25,3 +25,6 @@
 - [ ] GPS feature flag + /settings
 - [ ] Security: check-in rate limit, zod everywhere
 - [ ] Pages: /login, coordinator & dean dashboards, /verify, seed data
+
+- [ ] Show signed-in teacher name/profile on dashboard
+- [ ] CSV export: clear name + enrollment columns, plus GPS
