@@ -14,7 +14,7 @@ import { CheckCircle2, ShieldCheck, ShieldAlert, User, GraduationCap, Hash } fro
 import { fmtDate, fmtDay, fmtTime } from "@/lib/format";
 
 export const Route = createFileRoute("/checkin")({
-  validateSearch: z.object({ s: z.string().optional(), t: z.string().optional(), login: z.string().optional() }),
+  validateSearch: z.object({ s: z.string().optional(), t: z.string().optional(), login: z.union([z.string(), z.number()]).optional() }),
   head: () => ({
     meta: [
       { title: "Check In — ScanMark" },
