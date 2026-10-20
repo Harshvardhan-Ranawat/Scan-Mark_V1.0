@@ -268,6 +268,54 @@ export const registerStudentDevice = createServerFn({ method: "POST" })
     return { ok: true as const };
   });
 
+export const getStudentByDeviceToken = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ deviceToken: z.string().min(16).max(128) }).parse(d))
+  .handler(async ({ data }) => {
+    try {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const devHash = sha(data.deviceToken);
+
+      const { data: devRows } = await supabaseAdmin
+        .from("student_devices")
+        .select("student_id, active, students(id, name, enrollment_no, course, semester, user_id)")
+        .eq("token_hash", devHash)
+        .order("active", { ascending: false })
+        .limit(1);
+
+      const dev = devRows?.[0];
+      if (dev && dev.students) {
+        const st = dev.students as any;
+        if (st && st.enrollment_no) {
+          const { data: rq } = await supabaseAdmin
+            .from("rebind_requests")
+            .select("status")
+            .eq("student_id", st.id)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          return {
+            ok: true as const,
+            found: true as const,
+            student: {
+              id: st.id,
+              name: st.name || st.enrollment_no,
+              enrollment_no: st.enrollment_no,
+              course: st.course,
+              semester: st.semester,
+            },
+            verified: !!dev.active,
+            requestStatus: rq?.status || null,
+          };
+        }
+      }
+
+      return { ok: true as const, found: false as const };
+    } catch (e: any) {
+      return { ok: false as const, error: e?.message || "Failed to resolve student by device" };
+    }
+  });
+
 export const ensureStudentAccount = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ enrollment: z.string().optional(), accessToken: z.string().optional() }).parse(d))
   .handler(async ({ data }) => {
@@ -570,7 +618,7 @@ export const performStudentCheckIn = createServerFn({ method: "POST" })
       const blockNo = (lastBlock?.block_no || 0) + 1;
       const recordHash = sha(`${st.id}:${data.sessionId}:${blockNo}:${prevHash}`);
 
-      await supabaseAdmin.from("attendance").insert({
+      const attendancePayload = {
         session_id: data.sessionId,
         subject_id: sess.subject_id,
         teacher_id: sess.teacher_id || "00000000-0000-0000-0000-000000000000",
@@ -584,7 +632,41 @@ export const performStudentCheckIn = createServerFn({ method: "POST" })
         device_hash: devHash,
         gps_lat: data.lat != null ? Math.round(data.lat * 1e4) / 1e4 : null,
         gps_lng: data.lng != null ? Math.round(data.lng * 1e4) / 1e4 : null,
-      });
+      };
+
+      const { error: insErr } = await supabaseAdmin.from("attendance").insert(attendancePayload);
+
+      if (insErr) {
+        if (token) {
+          const { createClient } = await import("@supabase/supabase-js");
+          const userSb = createClient(
+            process.env['VITE_SUPABASE_URL'] || "https://qstpfrwsloghgslkncdw.supabase.co",
+            process.env['VITE_SUPABASE_PUBLISHABLE_KEY'] || "sb_publishable_ofWtdn5wQQtzV4YCK3JGHw_pxLxYks1",
+            {
+              global: { headers: { Authorization: `Bearer ${token}` } },
+              auth: { persistSession: false, autoRefreshToken: false }
+            }
+          );
+          const { error: userErr } = await userSb.from("attendance").insert(attendancePayload);
+          if (userErr) {
+            return { ok: false as const, error: `Could not save attendance: ${userErr.message}` };
+          }
+        } else {
+          return { ok: false as const, error: `Could not save attendance: ${insErr.message}` };
+        }
+      }
+
+      // CRITICAL VERIFICATION: Make sure attendance row actually exists in DB before returning success
+      const { data: verifiedRow } = await supabaseAdmin
+        .from("attendance")
+        .select("id")
+        .eq("session_id", data.sessionId)
+        .eq("enrollment_no", st.enrollment_no)
+        .maybeSingle();
+
+      if (!verifiedRow) {
+        return { ok: false as const, error: "Database rejected attendance record. Please try again or re-scan." };
+      }
 
       // Calculate attendance percentage
       const { count: totalSess } = await supabaseAdmin.from("sessions").select("id", { count: "exact", head: true }).eq("subject_id", sess.subject_id);

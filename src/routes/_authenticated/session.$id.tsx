@@ -100,8 +100,8 @@ function SessionPage() {
   // QR must point at the public published URL — the preview URL requires a Lovable login
   const PUBLIC_ORIGIN = "https://build-your-dreams-139.lovable.app";
   const url = token ? `${PUBLIC_ORIGIN}/checkin?s=${id}&t=${token}` : "";
-  const present = new Set(rows.map((r) => r.enrollment_no));
-  const absent = enrolled.filter((e) => !present.has(e.enrollment_no));
+  const present = new Set(rows.map((r) => r.enrollment_no?.trim()?.toUpperCase()));
+  const absent = enrolled.filter((e) => !present.has(e.enrollment_no?.trim()?.toUpperCase()));
 
   return (
     <main className="min-h-screen bg-background">

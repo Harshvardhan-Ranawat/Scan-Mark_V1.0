@@ -3,14 +3,14 @@ import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
-import { registerStudentDevice, ensureStudentAccount, performStudentCheckIn, updateStudentProfile } from "@/lib/activate.functions";
+import { registerStudentDevice, ensureStudentAccount, performStudentCheckIn, updateStudentProfile, getStudentByDeviceToken } from "@/lib/activate.functions";
 import { studentEmail } from "@/lib/student";
 import { getDeviceToken } from "@/lib/device";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { CheckCircle2, ShieldCheck, ShieldAlert, User, GraduationCap, Hash } from "lucide-react";
+import { CheckCircle2, ShieldCheck, ShieldAlert, User, GraduationCap, Hash, MapPin } from "lucide-react";
 import { fmtDate, fmtDay, fmtTime } from "@/lib/format";
 
 export const Route = createFileRoute("/checkin")({
@@ -38,6 +38,8 @@ function Checkin() {
   const ensureAccount = useServerFn(ensureStudentAccount);
   const performCheckIn = useServerFn(performStudentCheckIn);
   const saveProfile = useServerFn(updateStudentProfile);
+  const resolveStudent = useServerFn(getStudentByDeviceToken);
+
   const [pfName, setPfName] = useState("");
   const [pfCourse, setPfCourse] = useState("");
   const [pfSem, setPfSem] = useState("");
@@ -52,6 +54,48 @@ function Checkin() {
   const [enr, setEnr] = useState("");
   const [pw, setPw] = useState("");
   const [device, setDevice] = useState<{ verified: boolean; request_status: string | null } | null>(null);
+
+  const [gps, setGps] = useState<{
+    status: "idle" | "requesting" | "ready" | "denied";
+    lat?: number;
+    lng?: number;
+    accuracy?: number;
+    error?: string;
+  }>({ status: "idle" });
+
+  const requestGps = async (): Promise<{ lat: number; lng: number } | null> => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setGps({ status: "denied", error: "Geolocation is not supported by your device." });
+      return null;
+    }
+    setGps({ status: "requesting" });
+    return new Promise((resolve) => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const state = {
+            status: "ready" as const,
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: Math.round(pos.coords.accuracy),
+          };
+          setGps(state);
+          resolve({ lat: state.lat, lng: state.lng });
+        },
+        (geoErr) => {
+          let errorMsg = "Location permission denied. Please allow GPS access to verify attendance.";
+          if (geoErr.code === 2) errorMsg = "Position unavailable. Please enable device location / GPS.";
+          if (geoErr.code === 3) errorMsg = "GPS request timed out. Please try again.";
+          setGps({ status: "denied", error: errorMsg });
+          resolve(null);
+        },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+      );
+    });
+  };
+
+  useEffect(() => {
+    requestGps();
+  }, []);
 
   useEffect(() => {
     if (!signedIn) return;
@@ -104,22 +148,43 @@ function Checkin() {
       setErr("QR code token missing. Scan the QR code displayed in class.");
     }
 
-    // 3. Instant Auto-load student profile from device storage
-    try {
-      const stored = localStorage.getItem("scanmark_student_profile");
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed && parsed.enrollment_no) {
-          setSignedIn(true);
-          setStudentProfile({
-            name: parsed.name || parsed.enrollment_no,
-            enrollment_no: parsed.enrollment_no,
-            course: parsed.course,
-            semester: parsed.semester,
-          });
-        }
+    // 3. Auto-load student profile by persistent device token from database
+    const devToken = getDeviceToken();
+    resolveStudent({ data: { deviceToken: devToken } }).then((res) => {
+      if (res?.ok && res.found && res.student) {
+        setSignedIn(true);
+        setStudentProfile(res.student);
+        setDevice({ verified: !!res.verified, request_status: res.requestStatus || null });
+        try {
+          const stored = JSON.parse(localStorage.getItem("scanmark_student_profile") || "{}");
+          localStorage.setItem("scanmark_student_profile", JSON.stringify({ ...stored, ...res.student }));
+        } catch {}
+      } else {
+        // Fallback: Check local storage or existing session
+        try {
+          const stored = localStorage.getItem("scanmark_student_profile");
+          if (stored) {
+            const parsed = JSON.parse(stored);
+            if (parsed && parsed.enrollment_no) {
+              setSignedIn(true);
+              setStudentProfile({
+                name: parsed.name || parsed.enrollment_no,
+                enrollment_no: parsed.enrollment_no,
+                course: parsed.course,
+                semester: parsed.semester,
+              });
+              return;
+            }
+          }
+        } catch {}
+
+        supabase.auth.getSession().then(({ data: sessData }) => {
+          if (!sessData.session) {
+            setSignedIn(false);
+          }
+        });
       }
-    } catch {}
+    });
 
     // 4. Load User Session and Student Profile Details with Auto-repair via server function
     supabase.auth.getSession().then(async ({ data }) => {
@@ -330,12 +395,18 @@ function Checkin() {
       } catch {}
     }
 
-    let lat: number | undefined, lng: number | undefined;
-    try {
-      const pos = await new Promise<GeolocationPosition>((res, rej) =>
-        navigator.geolocation ? navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true, timeout: 6000 }) : rej(new Error("no gps")));
-      lat = pos.coords.latitude; lng = pos.coords.longitude;
-    } catch {}
+    let coords = gps.lat != null && gps.lng != null ? { lat: gps.lat, lng: gps.lng } : null;
+    if (!coords) {
+      coords = await requestGps();
+    }
+
+    if (!coords) {
+      setBusy(false);
+      setErr("GPS Location is required to verify your attendance in class. Please allow location permissions in your browser.");
+      return;
+    }
+
+    const { lat, lng } = coords;
 
     try {
       const serverRes = await performCheckIn({
@@ -374,14 +445,6 @@ function Checkin() {
     }
   }
 
-  async function signOutAndSwitchAccount() {
-    await supabase.auth.signOut();
-    setSignedIn(false);
-    setStudentProfile(null);
-    setErr(null);
-    window.location.reload();
-  }
-
   async function doVerify() {
     if (proof?.block_no) {
       const { data } = await supabase.from("attendance").select("block_no, record_hash").eq("block_no", proof.block_no).maybeSingle();
@@ -408,9 +471,9 @@ function Checkin() {
               <span className="font-semibold text-xs uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                 <User className="h-3.5 w-3.5 text-primary" /> Scanner Profile
               </span>
-              <button onClick={signOutAndSwitchAccount} className="text-[10px] text-muted-foreground hover:text-destructive underline font-normal">
-                Switch Account
-              </button>
+              <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-primary">
+                VERIFIED
+              </span>
             </div>
 
             <div className="space-y-2">
@@ -489,10 +552,7 @@ function Checkin() {
             <p className="text-xs text-muted-foreground">
               You are currently signed in with a non-student account (e.g. teacher or staff). Only registered student accounts can mark attendance.
             </p>
-            <div className="pt-1 space-y-2">
-              <Button size="sm" onClick={signOutAndSwitchAccount} className="w-full">
-                Sign Out & Log In as Student
-              </Button>
+            <div className="pt-1">
               <Button size="sm" variant="outline" asChild className="w-full">
                 <Link to="/activate" search={{ next }}>
                   Activate Student Account
@@ -564,11 +624,35 @@ function Checkin() {
           </form>
         ) : (
           <div className="mt-6 space-y-4">
+            {/* GPS Location Status */}
+            {gps.status === "ready" ? (
+              <div className="rounded-md bg-emerald-500/10 border border-emerald-500/20 px-3 py-2 text-xs text-emerald-600 dark:text-emerald-400 flex items-center justify-between">
+                <span className="flex items-center gap-1.5 font-medium">
+                  <MapPin className="h-3.5 w-3.5" /> GPS Location Verified
+                </span>
+                <span className="font-mono text-[10px] text-muted-foreground">±{gps.accuracy}m</span>
+              </div>
+            ) : gps.status === "requesting" ? (
+              <div className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground flex items-center gap-2 animate-pulse">
+                <MapPin className="h-3.5 w-3.5" /> Acquiring GPS location...
+              </div>
+            ) : (
+              <div className="rounded-md bg-amber-500/10 border border-amber-500/20 p-2.5 text-xs text-amber-700 dark:text-amber-400 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <MapPin className="h-4 w-4 shrink-0" />
+                  <span className="text-[11px]">{gps.error || "Location permission required"}</span>
+                </div>
+                <Button size="sm" variant="outline" type="button" className="h-6 text-[11px] px-2 shrink-0" onClick={() => requestGps()}>
+                  Allow GPS
+                </Button>
+              </div>
+            )}
+
             {err && <p className="text-sm text-destructive">{err}</p>}
             <Button size="lg" className="w-full" disabled={busy || !claim || signedIn !== true} onClick={mark}>
               {busy ? "Marking Present..." : "Mark Present"}
             </Button>
-            <p className="text-xs text-center text-muted-foreground">Timestamp & SHA-256 hash block created automatically.</p>
+            <p className="text-xs text-center text-muted-foreground">Timestamp, GPS & SHA-256 ledger block created automatically.</p>
           </div>
         )}
       </div>

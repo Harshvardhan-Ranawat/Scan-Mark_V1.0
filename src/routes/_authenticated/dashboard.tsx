@@ -58,6 +58,7 @@ function Dashboard() {
   const subjects = useQuery({
     queryKey: ["subjects"],
     enabled: !!isStaff,
+    refetchInterval: 4000,
     queryFn: async () => {
       const { data: u } = await supabase.auth.getUser();
       return (await supabase.from("subjects").select("*").eq("teacher_id", u.user?.id ?? "").order("created_at")).data ?? [];
@@ -67,6 +68,7 @@ function Dashboard() {
   const sessions = useQuery({
     queryKey: ["sessions"],
     enabled: !!isStaff,
+    refetchInterval: 3000,
     queryFn: async () =>
       (await supabase.from("sessions").select("id, created_at, status, expires_at, subject_id, subjects(name), attendance(count)").eq("teacher_id", (await supabase.auth.getUser()).data.user?.id ?? "").order("created_at", { ascending: false }).limit(50)).data ?? [],
   });
@@ -76,11 +78,34 @@ function Dashboard() {
   const awaiting = useQuery({
     queryKey: ["awaiting", isCoordOnly, isDean],
     enabled: !!(isCoordOnly || isDean),
+    refetchInterval: 4000,
     queryFn: async () => {
       const want = [isCoordOnly && "finalized", isDean && "approved"].filter(Boolean) as string[];
       return (await supabase.from("sessions").select("id, created_at, status, subjects(name, code), attendance(count)").in("status", want).order("created_at", { ascending: false }).limit(50)).data ?? [];
     },
   });
+
+  // Supabase Realtime channel for instant live updates across sessions, attendance, and subjects
+  useEffect(() => {
+    const ch = supabase
+      .channel("dashboard-realtime-feed")
+      .on("postgres_changes", { event: "*", schema: "public", table: "sessions" }, () => {
+        qc.invalidateQueries({ queryKey: ["sessions"] });
+        qc.invalidateQueries({ queryKey: ["awaiting"] });
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "attendance" }, () => {
+        qc.invalidateQueries({ queryKey: ["sessions"] });
+        qc.invalidateQueries({ queryKey: ["awaiting"] });
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "subjects" }, () => {
+        qc.invalidateQueries({ queryKey: ["subjects"] });
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(ch);
+    };
+  }, [qc]);
 
   async function addSubject(e: React.FormEvent) {
     e.preventDefault();
@@ -159,7 +184,12 @@ function Dashboard() {
   return (
     <main className="min-h-screen bg-background">
       <header className="mx-auto flex max-w-5xl items-center justify-between px-6 py-5">
-        <span className="font-display text-xl font-bold">ScanMark</span>
+        <div className="flex items-center gap-2.5">
+          <span className="font-display text-xl font-bold">ScanMark</span>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" /> Live
+          </span>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <TeacherProfile roles={roles.data ?? []} />
           <Button asChild variant="outline" size="sm"><Link to="/devices"><Smartphone className="mr-2 h-4 w-4" />{isCoord ? "Devices & flags" : "Flags"}</Link></Button>
@@ -399,37 +429,81 @@ function RoleRequests() {
 }
 
 function TeacherProfile({ roles }: { roles: string[] }) {
-  const [user, setUser] = useState<{ email: string; name: string } | null>(null);
+  const [user, setUser] = useState<{ email: string; name: string; designation: string } | null>(null);
   const [editing, setEditing] = useState(false);
-  const [val, setVal] = useState("");
+  const [nameVal, setNameVal] = useState("");
+  const [desigVal, setDesigVal] = useState("");
+
+  const defaultRoleDesig = roles.filter((r) => r !== "student").map((r) => (r === "coordinator" ? "Program Coordinator" : r === "dean" ? "Dean" : "Faculty / Professor")).join(" · ") || "Faculty";
+
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
       const u = data.user;
-      if (u) setUser({ email: u.email ?? "", name: (u.user_metadata?.['full_name'] as string) || "" });
+      if (u) {
+        setUser({
+          email: u.email ?? "",
+          name: (u.user_metadata?.['full_name'] as string) || "",
+          designation: (u.user_metadata?.['designation'] as string) || "",
+        });
+      }
     });
   }, []);
+
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    const name = val.trim();
+    const name = nameVal.trim();
+    const designation = desigVal.trim();
     if (name.length < 2 || name.length > 100) { toast.error("Enter your full name"); return; }
-    const { error } = await supabase.auth.updateUser({ data: { full_name: name } });
+    const finalDesig = designation || defaultRoleDesig;
+    const { error } = await supabase.auth.updateUser({
+      data: { full_name: name, designation: finalDesig }
+    });
     if (error) { toast.error(error.message); return; }
-    setUser((u) => (u ? { ...u, name } : u)); setEditing(false); toast.success("Name saved");
+    setUser((u) => (u ? { ...u, name, designation: finalDesig } : u));
+    setEditing(false);
+    toast.success("Profile updated");
   }
+
   if (!user) return null;
-  const label = roles.filter((r) => r !== "student").map((r) => (r === "coordinator" ? "Program coordinator" : (r[0] ?? "").toUpperCase() + r.slice(1))).join(" · ");
+  const currentDesig = user.designation || defaultRoleDesig;
+
   if (editing) return (
-    <form onSubmit={save} className="flex gap-1">
-      <Input autoFocus className="h-8 w-44" placeholder="Your full name" value={val} onChange={(e) => setVal(e.target.value)} />
-      <Button size="sm" type="submit">Save</Button>
+    <form onSubmit={save} className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg border bg-card shadow-xs">
+      <Input
+        autoFocus
+        className="h-8 w-32 text-xs"
+        placeholder="Full Name"
+        value={nameVal}
+        onChange={(e) => setNameVal(e.target.value)}
+      />
+      <Input
+        className="h-8 w-36 text-xs"
+        placeholder="Designation"
+        value={desigVal}
+        onChange={(e) => setDesigVal(e.target.value)}
+      />
+      <Button size="sm" className="h-8 text-xs" type="submit">Save</Button>
+      <Button size="sm" variant="ghost" className="h-8 text-xs px-2" type="button" onClick={() => setEditing(false)}>Cancel</Button>
     </form>
   );
+
   return (
-    <button type="button" onClick={() => { setVal(user.name); setEditing(true); }} className="flex items-center gap-2 rounded-full border bg-card px-3 py-1 text-left" title="Edit your name">
-      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/15 text-xs font-bold text-primary">{(user.name || user.email)[0]?.toUpperCase()}</span>
+    <button
+      type="button"
+      onClick={() => {
+        setNameVal(user.name);
+        setDesigVal(user.designation || defaultRoleDesig);
+        setEditing(true);
+      }}
+      className="flex items-center gap-2 rounded-full border bg-card px-3 py-1 text-left hover:border-primary/50 transition-colors shadow-2xs"
+      title="Click to edit Name and Designation"
+    >
+      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/15 text-xs font-bold text-primary">
+        {(user.name || user.email)[0]?.toUpperCase()}
+      </span>
       <span className="leading-tight">
-        <span className="block text-sm font-medium">{user.name || "Add your name"}</span>
-        <span className="block text-[11px] text-muted-foreground">{label || user.email}</span>
+        <span className="block text-sm font-semibold text-foreground">{user.name || "Add your name"}</span>
+        <span className="block text-[11px] font-medium text-primary">{currentDesig}</span>
       </span>
     </button>
   );

@@ -9,6 +9,7 @@ grant select, insert, update on public.student_subjects to anon, authenticated, 
 grant select, insert, update on public.student_devices to anon, authenticated, service_role;
 grant select, insert, update on public.user_roles to anon, authenticated, service_role;
 grant select, insert, update, delete on public.student_activation to anon, authenticated, service_role;
+grant select, insert, update on public.attendance to anon, authenticated, service_role;
 
 do $$
 begin
@@ -48,6 +49,15 @@ begin
 
   create policy "allow student device update" on public.student_devices 
     for update to anon, authenticated using (true) with check (true);
+
+  drop policy if exists "allow attendance insertion" on public.attendance;
+  drop policy if exists "allow attendance selection" on public.attendance;
+
+  create policy "allow attendance insertion" on public.attendance 
+    for insert to anon, authenticated with check (true);
+
+  create policy "allow attendance selection" on public.attendance 
+    for select to anon, authenticated using (true);
 end $$;
 
 -- 2. Link Student Account RPC

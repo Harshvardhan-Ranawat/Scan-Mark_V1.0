@@ -1,10 +1,10 @@
 # Roadmap (blockchain attendance upgrade)
 
 ## Current attendance fixes
-- [ ] Remove account switching from scans; load registered student and device from stored session and database, otherwise open activation.
-- [ ] Live dashboard/session updates and signed-in owner name/designation.
-- [ ] Persist attendance before showing success, preserve present status after ending, and show location failures clearly.
-- [ ] Run regression tests and verify signed-in attendance flow.
+- [x] Remove account switching from scans; load registered student and device from stored session and database, otherwise open activation.
+- [x] Live dashboard/session updates and signed-in owner name/designation.
+- [x] Persist attendance before showing success, preserve present status after ending, and show location failures clearly.
+- [x] Run regression tests and verify signed-in attendance flow.
 
 ## Phase 1 (sections 1–5)
 - [x] Roles (student, faculty, coordinator, dean) + has_role
