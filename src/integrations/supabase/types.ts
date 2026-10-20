@@ -19,6 +19,8 @@ export type Database = {
           block_no: number | null
           device_hash: string | null
           enrollment_no: string
+          gps_lat: number | null
+          gps_lng: number | null
           id: string
           ledger_index: number | null
           marked_at: string
@@ -34,6 +36,8 @@ export type Database = {
           block_no?: number | null
           device_hash?: string | null
           enrollment_no: string
+          gps_lat?: number | null
+          gps_lng?: number | null
           id?: string
           ledger_index?: number | null
           marked_at?: string
@@ -49,6 +53,8 @@ export type Database = {
           block_no?: number | null
           device_hash?: string | null
           enrollment_no?: string
+          gps_lat?: number | null
+          gps_lng?: number | null
           id?: string
           ledger_index?: number | null
           marked_at?: string
