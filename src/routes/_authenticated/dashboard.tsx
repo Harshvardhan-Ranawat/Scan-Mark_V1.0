@@ -405,7 +405,7 @@ function TeacherProfile({ roles }: { roles: string[] }) {
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
       const u = data.user;
-      if (u) setUser({ email: u.email ?? "", name: (u.user_metadata?.full_name as string) || "" });
+      if (u) setUser({ email: u.email ?? "", name: (u.user_metadata?.['full_name'] as string) || "" });
     });
   }, []);
   async function save(e: React.FormEvent) {
@@ -417,7 +417,7 @@ function TeacherProfile({ roles }: { roles: string[] }) {
     setUser((u) => (u ? { ...u, name } : u)); setEditing(false); toast.success("Name saved");
   }
   if (!user) return null;
-  const label = roles.filter((r) => r !== "student").map((r) => (r === "coordinator" ? "Program coordinator" : r[0].toUpperCase() + r.slice(1))).join(" · ");
+  const label = roles.filter((r) => r !== "student").map((r) => (r === "coordinator" ? "Program coordinator" : (r[0] ?? "").toUpperCase() + r.slice(1))).join(" · ");
   if (editing) return (
     <form onSubmit={save} className="flex gap-1">
       <Input autoFocus className="h-8 w-44" placeholder="Your full name" value={val} onChange={(e) => setVal(e.target.value)} />
