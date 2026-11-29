@@ -8,4 +8,4 @@
 > Commits you push to the connected branch sync back to Lovable and show up in
 > the editor, so keep the branch in a working state.
 <!-- LOVABLE:END -->
-- Attendance logic runs in database functions + TanStack server functions (not Supabase edge functions) — stack requirement; records are SHA-256 hash-chained via block_no/prev_hash.
+- Attendance logic runs in database functions + TanStack server functions (not Supabase edge functions). Schema lives in supabase/migrations (bootstrap from empty); run `npm test` after any change — database tests run on a local PostgreSQL. Never weaken RLS/grants to make UI work.

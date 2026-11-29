@@ -1,125 +1,55 @@
-# ScanMark — Blockchain-Inspired Dynamic QR Attendance System
+# ScanMark — secure QR attendance
 
-**ScanMark** is a secure, tamper-evident classroom attendance application built with TanStack Start, React 19, and Supabase PostgreSQL. It prevents proxy attendance through server-timed 7-second rotating QR codes, cryptographic SHA-256 hash-chaining, single-device binding, and a multi-tier governance workflow.
+Rotating-QR classroom attendance on **your own Supabase project** (PostgreSQL, Auth, Realtime)
+with TanStack Start + React + TypeScript + Zod.
 
-**Live App**: [https://build-your-dreams-139.lovable.app](https://build-your-dreams-139.lovable.app)
+- Faculty start a time-limited session; the QR code rotates every 7 s (HMAC of the session id
+  and time window, keyed by a secret that never leaves the database).
+- A student's scan is exchanged immediately for a ~2-minute claim. Check-in then verifies
+  identity (bearer token), the approved browser device, enrolment, session state/expiry, the
+  claim, duplicates, rate limits and — when enabled — distance from the classroom.
+- Attendance row, record hash and ledger block are written in **one transaction** or not at all.
+- Every check-in and decision appends a SHA-256-linked ledger block. Verification recomputes the
+  chain. This is a **tamper-evident** audit chain inside PostgreSQL, not an independently
+  operated blockchain: a database administrator could still rewrite data, but recomputation
+  would expose it.
 
----
+**Setup:** see [SETUP.md](SETUP.md). **Tests:** see [TESTING.md](TESTING.md).
 
-## 🌟 Key Features
-
-### 🔄 Dynamic 7-Second Rotating QR Code
-- Faculty projects a live QR code during class.
-- The QR code updates every 7 seconds synchronized with server time using HMAC SHA-256 tokens (`_token_for`).
-- Prevents proxy attendance via photo/screenshot sharing.
-
-### ⛓️ Cryptographic SHA-256 Immutable Ledger
-- Every check-in record is added to a SHA-256 hash chain (`record_hash`, `prev_hash`, `block_no`, `ledger_index`).
-- Includes a dedicated `ledger_blocks` table recording events: `genesis`, `checkin`, `session_finalized`, `session_approved`, `session_ratified`, `roster_enrolled`, `device_rebound`.
-- Protected by PostgreSQL database triggers (`_ledger_immutable`) that prevent `UPDATE`, `DELETE`, or `TRUNCATE` operations on ledger blocks.
-- Instant record verification via database functions (`verify_record`, `verify_chain`).
-
-### 🏛️ Multi-Tier Governance & Approval Workflow
-- **Role Hierarchy**: Student, Faculty, Program Coordinator, Dean.
-- **Session Lifecycle**:
-  1. **Faculty**: Starts a session (`open`) and ends it (`finalized`).
-  2. **Program Coordinator**: Reviews and approves finalized sessions (`approved`).
-  3. **Dean**: Ratifies approved sessions (`ratified`).
-- DB triggers (`_guard_session_status`) ensure status changes occur exclusively through authorization workflow functions.
-
-### 📱 Single Device Binding & Anti-Fraud Detection
-- Student accounts are bound to a single physical device via SHA-256 token hashing (`token_hash`).
-- Requesting a device change disables the previous device and requires Coordinator/Dean approval.
-- Automated flagging engine detects and records suspicious activity (e.g., multiple student check-ins from the same physical device in a single session).
-
-### 📋 Roster & Student Activation System
-- Program Coordinators upload class rosters via CSV (`import_roster`).
-- Auto-generates unique 8-character activation codes per student.
-- One-time student activation flow (`/activate`) configures user credentials and device bindings securely via TanStack Server Functions.
-
----
-
-## 🛠️ Technology Stack
-
-- **Frontend**: React 19, TypeScript, TanStack Start (SSR + Server Functions), TanStack Router, TanStack Query, Tailwind CSS v4, Lucide Icons, Shadcn UI, Sonner.
-- **Backend & Database**: Supabase (PostgreSQL), Supabase Auth, Row Level Security (RLS) policies, PL/pgSQL database functions using `pgcrypto`.
-- **Build System**: Vite, Nitro, Bun / Node.js.
-
----
-
-## 📁 Repository Structure
+## Layout
 
 ```
-build-your-dreams-139/
-├── src/
-│   ├── components/       # UI components & status badges
-│   ├── lib/
-│   │   ├── activate.functions.ts # Server function for student activation
-│   │   ├── device.ts    # Device token generation & storage
-│   │   ├── format.ts    # Date, time, and CSV formatting helpers
-│   │   └── roles.ts     # User role checking queries
-│   └── routes/
-│       ├── __root.tsx            # App root, providers, and HTML shell
-│       ├── index.tsx             # Public landing page
-│       ├── activate.tsx          # Student activation page
-│       ├── auth.tsx              # Staff login & role requests
-│       ├── checkin.tsx           # Student QR check-in page
-│       └── _authenticated/
-│           ├── dashboard.tsx     # Faculty / Coordinator / Dean dashboard
-│           ├── session.$id.tsx   # Live session projector & QR timer
-│           ├── roster.tsx        # Student roster upload & activation codes
-│           └── devices.tsx       # Device rebind requests & security flags log
-├── supabase/
-│   └── migrations/               # PostgreSQL schema, RLS, functions & triggers
-├── AGENTS.md                     # Agent constraints & stack rules
-└── roadmap.md                    # Project development roadmap & task checklist
+supabase/migrations/          6 ordered migrations = complete bootstrap from an empty schema
+supabase/scanmark_bootstrap.sql  same, bundled for the SQL Editor (npm run db:bundle)
+supabase/legacy-lovable-migrations/  previous app's migrations, kept for reference only (not applied)
+src/lib/student.functions.ts  server functions: activation, student sign-in, claim, check-in, device change, reset
+src/lib/staff.functions.ts    server functions: onboarding, sessions, approvals, roster, codes, exports, settings
+src/lib/server/               server-only helpers (service client, rate limit, activation workflow)
+src/lib/ledger-verify.ts      browser re-implementation of the ledger hashing (kept byte-identical; tested)
+src/lib/export*.ts            CSV/XLSX export and CSV verification
+src/routes/                   pages (see below)
+tests/db, tests/unit          automated tests (real local PostgreSQL + unit tests)
 ```
 
----
+## Pages
 
-## 🚀 Getting Started Locally
+`/login` (`/auth` alias), `/activate`, `/checkin`, `/reset-password`, `/student`,
+`/dashboard` (faculty), `/session/:id` (live QR), `/coordinator`, `/dean`, `/ledger`, `/verify`,
+`/settings`, `/onboarding`. Every page re-checks access in the database; UI guards are only
+convenience.
 
-### Prerequisites
-- **Node.js**: v18 or higher (or **Bun**)
-- **npm** or **bun**
+## Status
 
-### Installation
+| Area | State |
+| --- | --- |
+| Database schema, RLS, grants, workflows, ledger | Implemented; covered by 79 database tests on real PostgreSQL 18 (incl. parallel-connection races) |
+| Server functions & pages | Implemented; typecheck and production build pass; pages render without runtime errors in headless Chrome |
+| Against your live Supabase project | **Not yet verified** — needs the SQL run, Auth URLs/SMTP configured and the service key set (SETUP.md) |
+| Realtime live updates, email delivery, phone GPS prompts | Implemented; **not verified end-to-end** (need the live project, real email, HTTPS phones) |
+| Student home, ledger explorer, verify page (record + CSV), dean tamper simulation | Implemented (optional extensions) |
+| Notifications table/badge | Not implemented |
+| Attendance corrections/revocations | Not implemented (`effective_attendance` view is the single place to add them) |
 
-1. **Clone the repository**:
-   ```bash
-   git clone <repository-url>
-   cd build-your-dreams-139
-   ```
-
-2. **Install dependencies**:
-   ```bash
-   npm install
-   ```
-
-3. **Environment Setup**:
-   Ensure `.env` contains your Supabase configuration:
-   ```env
-   VITE_SUPABASE_URL=your_supabase_url
-   VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
-   SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
-   ```
-
-4. **Run Development Server**:
-   ```bash
-   npm run dev
-   ```
-
-5. **Build for Production**:
-   ```bash
-   npm run build
-   ```
-
----
-
-## 🗺️ Project Roadmap Status
-
-- [x] **Phase 1**: Role system, Roster CSV upload, activation codes, dynamic 7s QR code sessions, check-in proofing.
-- [x] **Phase 2**: Single-device binding, rebind request workflow, anti-fraud flags log.
-- [x] **Phase 3**: Immutable `ledger_blocks` table, block signing, tamper-guard triggers, multi-tier approval workflow.
-- [x] **Phase 4**: Notification panels, ledger explorer, instant record verification, CSV export.
-- [ ] **Phase 5**: Correction/revocation ledger blocks, enhanced student dashboard analytics, optional GPS feature flag.
+Optional legacy import of old `subject_code` enrolments: load rows into
+`private.legacy_student_subjects` and run `select * from private.import_legacy_enrollments();`
+(only unambiguous code+course+semester matches are imported; the rest are reported).

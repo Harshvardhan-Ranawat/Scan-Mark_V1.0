@@ -9,7 +9,14 @@
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
     "lint": "eslint .",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:db": "vitest run --project db",
+    "typecheck": "tsc --noEmit",
+    "db:types": "node scripts/gen-db-types.mjs",
+    "db:bundle": "node scripts/bundle-migrations.mjs",
+    "deploy": "vite build && NODE_OPTIONS=--dns-result-order=ipv4first npx -y wrangler@4 deploy --config .output/server/wrangler.json"
   },
   "overrides": {
     "rolldown": "1.2.1"
@@ -79,6 +86,7 @@
     "@vitejs/plugin-react": "^5.2.0",
     "drizzle-kit": "0.x",
     "drizzle-orm": "0.x",
+    "embedded-postgres": "^18.1.0-beta.16",
     "eslint": "^9.32.0",
     "eslint-config-prettier": "^10.1.1",
     "eslint-plugin-prettier": "^5.2.6",
@@ -90,6 +98,7 @@
     "prettier": "^3.7.3",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.56.1",
-    "vite": "8.1.5"
+    "vite": "8.1.5",
+    "vitest": "^3.2.4"
   }
 }

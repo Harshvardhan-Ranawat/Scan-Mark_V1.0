@@ -1,510 +1,563 @@
-import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { QRCodeSVG } from "qrcode.react";
+import { ChevronDown, KeyRound, Play, Plus } from "lucide-react";
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { AppShell, Card, Notice, RequireRole } from "@/components/AppShell";
+import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "@/components/ui/dialog";
-import { toast } from "sonner";
-import { Play, Trash2, Download, LogOut, Users, Smartphone, Copy, KeyRound, QrCode } from "lucide-react";
-import { downloadCsv, fmtDate, fmtDay, fmtTime } from "@/lib/format";
-import { useRoles } from "@/lib/roles";
-import { StatusBadge } from "@/components/StatusBadge";
+import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useMe, unwrap } from "@/lib/auth";
+import { useSettings } from "@/lib/settings";
+import { formatInZone } from "@/lib/export";
+import { getBrowserLocation } from "@/lib/geo";
+import { useRealtimeInvalidate } from "@/hooks/use-realtime";
+import { issueSubjectCode, revokeSubjectCode, startSessionFn } from "@/lib/staff.functions";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { DeviceRequestsPanel } from "@/components/staff/DeviceRequestsPanel";
+import { FlagsPanel } from "@/components/staff/FlagsPanel";
+import { StudentsPanel } from "@/components/staff/StudentsPanel";
+import { ClassroomsPanel } from "@/components/staff/ClassroomsPanel";
+import { useClassrooms } from "@/lib/classrooms";
+import { pickString } from "@/lib/search";
+import { MAX_CENTRE_ACCURACY_M, PROGRAMMES } from "@/lib/config";
 
 export const Route = createFileRoute("/_authenticated/dashboard")({
+  validateSearch: (s: Record<string, unknown>) =>
+    pickString(s, "tab", (v) =>
+      ["sessions", "students", "classrooms", "devices", "flags"].includes(v),
+    ),
   head: () => ({
     meta: [
-      { title: "Dashboard — ScanMark" },
-      { name: "description", content: "Manage subjects and attendance sessions." },
-      { property: "og:title", content: "Dashboard — ScanMark" },
-      { property: "og:description", content: "Manage subjects and attendance sessions." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
+      { title: "Faculty Dashboard — ScanMark" },
+      {
+        name: "description",
+        content: "Your subjects, class codes, sessions, students and their device requests.",
+      },
     ],
   }),
-  component: Dashboard,
+  component: () => (
+    <AppShell title={<DashboardTitle />}>
+      <RequireRole roles={["faculty"]}>
+        <FacultyTabs />
+      </RequireRole>
+    </AppShell>
+  ),
 });
 
-const COURSE_OPTIONS = ["Msc Cybersecurity", "Msc DFIS", "M.Tech AIds"] as const;
-const SEMESTER_OPTIONS = ["sem1", "sem2", "sem3", "sem4"] as const;
+function DashboardTitle() {
+  const me = useMe();
+  const p = me.data?.roles.includes("coordinator") ? me.data.programme : null;
+  return <>{p ? `Programme coordinator — ${p.name}` : "Faculty dashboard"}</>;
+}
 
-function Dashboard() {
+function FacultyTabs() {
+  const { tab } = Route.useSearch();
+  const me = useMe();
+  // Student registration is the programme coordinator's job only.
+  const isCoordinator = !!me.data?.roles.includes("coordinator") && !!me.data?.programme;
+  return (
+    <Tabs
+      defaultValue={
+        (tab === "students" || tab === "classrooms") && !isCoordinator
+          ? "sessions"
+          : (tab ?? "sessions")
+      }
+    >
+      <TabsList className="mb-4 flex-wrap">
+        <TabsTrigger value="sessions">Subjects & sessions</TabsTrigger>
+        {isCoordinator && (
+          <TabsTrigger value="students">Students ({me.data!.programme!.name})</TabsTrigger>
+        )}
+        {isCoordinator && <TabsTrigger value="classrooms">Classrooms</TabsTrigger>}
+        <TabsTrigger value="devices">Device requests</TabsTrigger>
+        <TabsTrigger value="flags">Flags</TabsTrigger>
+      </TabsList>
+      <TabsContent value="sessions">
+        <FacultyDashboard />
+      </TabsContent>
+      {isCoordinator && (
+        <TabsContent value="students">
+          <StudentsPanel canRegister />
+        </TabsContent>
+      )}
+      {isCoordinator && (
+        <TabsContent value="classrooms">
+          <ClassroomsPanel />
+        </TabsContent>
+      )}
+      <TabsContent value="devices">
+        <DeviceRequestsPanel />
+      </TabsContent>
+      <TabsContent value="flags">
+        <FlagsPanel />
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+type Subject = { id: string; name: string; code: string; course: string; semester: string };
+
+function FacultyDashboard() {
+  const me = useMe();
+  const settings = useSettings();
   const qc = useQueryClient();
-  const nav = useNavigate();
-  const roles = useRoles();
-  const [name, setName] = useState("");
-  const [code, setCode] = useState("");
-  const [course, setCourse] = useState<string>("");
-  const [sem, setSem] = useState<string>("");
-  const [qrSubject, setQrSubject] = useState<{ name: string; code: string; course?: string; semester?: string } | null>(null);
+  const uid = me.data?.userId;
 
-  const isStaff = roles.data?.some((r) => r !== "student");
-  const isCoord = roles.data?.some((r) => r === "coordinator" || r === "dean");
-
-  const subjects = useQuery({
-    queryKey: ["subjects"],
-    enabled: !!isStaff,
-    refetchInterval: 4000,
-    queryFn: async () => {
-      const { data: u } = await supabase.auth.getUser();
-      return (await supabase.from("subjects").select("*").eq("teacher_id", u.user?.id ?? "").order("created_at")).data ?? [];
-    },
-  });
-
-  const sessions = useQuery({
-    queryKey: ["sessions"],
-    enabled: !!isStaff,
-    refetchInterval: 3000,
-    queryFn: async () =>
-      (await supabase.from("sessions").select("id, created_at, status, expires_at, subject_id, subjects(name), attendance(count)").eq("teacher_id", (await supabase.auth.getUser()).data.user?.id ?? "").order("created_at", { ascending: false }).limit(50)).data ?? [],
-  });
-
-  const isCoordOnly = roles.data?.includes("coordinator");
-  const isDean = roles.data?.includes("dean");
-  const awaiting = useQuery({
-    queryKey: ["awaiting", isCoordOnly, isDean],
-    enabled: !!(isCoordOnly || isDean),
-    refetchInterval: 4000,
-    queryFn: async () => {
-      const want = [isCoordOnly && "finalized", isDean && "approved"].filter(Boolean) as string[];
-      return (await supabase.from("sessions").select("id, created_at, status, subjects(name, code), attendance(count)").in("status", want).order("created_at", { ascending: false }).limit(50)).data ?? [];
-    },
-  });
-
-  // Supabase Realtime channel for instant live updates across sessions, attendance, and subjects
   useEffect(() => {
-    const ch = supabase
-      .channel("dashboard-realtime-feed")
-      .on("postgres_changes", { event: "*", schema: "public", table: "sessions" }, () => {
-        qc.invalidateQueries({ queryKey: ["sessions"] });
-        qc.invalidateQueries({ queryKey: ["awaiting"] });
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "attendance" }, () => {
-        qc.invalidateQueries({ queryKey: ["sessions"] });
-        qc.invalidateQueries({ queryKey: ["awaiting"] });
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "subjects" }, () => {
-        qc.invalidateQueries({ queryKey: ["subjects"] });
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(ch);
-    };
+    supabase
+      .rpc("finalize_expired_sessions")
+      .then(() => qc.invalidateQueries({ queryKey: ["session-summaries"] }));
   }, [qc]);
 
-  async function addSubject(e: React.FormEvent) {
-    e.preventDefault();
-    if (!course) {
-      toast.error("Please select a course");
-      return;
-    }
-    if (!sem) {
-      toast.error("Please select a semester");
-      return;
-    }
+  const subjects = useQuery({
+    queryKey: ["my-subjects", uid],
+    enabled: !!uid,
+    queryFn: async () =>
+      unwrap(
+        await supabase
+          .from("subjects")
+          .select("id, name, code, course, semester")
+          .eq("teacher_id", uid!)
+          .order("code"),
+      ) as Subject[],
+  });
+  const sessions = useQuery({
+    queryKey: ["session-summaries"],
+    queryFn: async () => unwrap(await supabase.rpc("session_summaries", {})),
+  });
+  useRealtimeInvalidate(
+    "faculty-dashboard",
+    [
+      { table: "sessions", filter: `teacher_id=eq.${uid}` },
+      { table: "attendance", event: "INSERT", filter: `teacher_id=eq.${uid}` },
+    ],
+    [["session-summaries"]],
+    !!uid,
+  );
 
-    const finalCode = code.trim().toUpperCase();
-
-    const { error } = await supabase.from("subjects").insert({
-      name: name.trim(),
-      code: finalCode,
-      course: course,
-      semester: sem,
-    });
-    if (error) { toast.error(error.message); return; }
-    toast.success(`Subject created! Activation Code: ${finalCode}`);
-    setName(""); setCode(""); setCourse(""); setSem("");
-    qc.invalidateQueries({ queryKey: ["subjects"] });
-  }
-
-  async function delSubject(id: string) {
-    if (!confirm("Delete this subject and all its attendance?")) return;
-    await supabase.from("subjects").delete().eq("id", id);
-    qc.invalidateQueries();
-  }
-
-  async function start(subjectId: string) {
-    const { data, error } = await supabase.rpc("start_session", { _subject_id: subjectId, _minutes: 60 });
-    if (error) { toast.error(error.message); return; }
-    nav({ to: "/session/$id", params: { id: data as string } });
-  }
-
-  async function exportSession(id: string, subject: string, created: string) {
-    const { data } = await supabase.from("attendance").select("enrollment_no, student_name, marked_at, gps_lat, gps_lng, students(name)").eq("session_id", id).order("marked_at");
-    downloadCsv(`${subject}-${fmtDate(created)}.csv`, subject, data ?? []);
-  }
-
-  async function signOut() {
-    await qc.cancelQueries(); qc.clear();
-    await supabase.auth.signOut();
-    nav({ to: "/auth", replace: true });
-  }
-
-  if (roles.isSuccess && roles.data.length === 0) {
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-background px-4">
-        <div className="max-w-sm rounded-xl border bg-card p-8 text-center">
-          <h1 className="text-xl font-semibold">Awaiting approval</h1>
-          <p className="mt-2 text-sm text-muted-foreground">Your request for a program coordinator or dean account is waiting for the dean's approval. Sign in again once approved.</p>
-          <Button variant="ghost" className="mt-6" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
-        </div>
-      </main>
-    );
-  }
-
-  if (roles.isSuccess && !isStaff) {
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-background px-4">
-        <div className="max-w-sm rounded-xl border bg-card p-8 text-center">
-          <h1 className="text-xl font-semibold">You're signed in as a student</h1>
-          <p className="mt-2 text-sm text-muted-foreground">Scan the QR code shown in class to mark attendance.</p>
-          <Button variant="ghost" className="mt-6" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
-        </div>
-      </main>
-    );
-  }
-
-  const PUBLIC_ORIGIN = "https://build-your-dreams-139.lovable.app";
+  const tz = settings.data?.institution_timezone ?? "Asia/Kolkata";
+  const mine = (sessions.data ?? []).filter((s) => s.teacher_id === uid);
 
   return (
-    <main className="min-h-screen bg-background">
-      <header className="mx-auto flex max-w-5xl items-center justify-between px-6 py-5">
-        <div className="flex items-center gap-2.5">
-          <span className="font-display text-xl font-bold">ScanMark</span>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" /> Live
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <TeacherProfile roles={roles.data ?? []} />
-          <Button asChild variant="outline" size="sm"><Link to="/devices"><Smartphone className="mr-2 h-4 w-4" />{isCoord ? "Devices & flags" : "Flags"}</Link></Button>
-          {isCoord && <Button asChild variant="outline" size="sm"><Link to="/roster"><Users className="mr-2 h-4 w-4" />Roster</Link></Button>}
-          <Button variant="ghost" size="sm" onClick={signOut}><LogOut className="mr-2 h-4 w-4" />Sign out</Button>
-        </div>
-      </header>
-
-      {isDean && <RoleRequests />}
-
-      {!!awaiting.data?.length && (
-        <section className="mx-auto mb-8 max-w-5xl px-6">
-          <div className="rounded-xl border border-primary/40 bg-card p-6">
-            <h2 className="text-lg font-semibold">Awaiting your action</h2>
-            <ul className="mt-3 divide-y">
-              {(awaiting.data as any[]).map((s) => (
-                <li key={s.id} className="flex items-center justify-between py-3">
-                  <div>
-                    <div className="flex items-center gap-2 font-medium">{s.subjects?.name}<StatusBadge status={s.status} /></div>
-                    <div className="text-xs text-muted-foreground">{s.subjects?.code} · {fmtDate(s.created_at)} · {s.attendance?.[0]?.count ?? 0} present</div>
-                  </div>
-                  <Button size="sm" variant="outline" onClick={() => nav({ to: "/session/$id", params: { id: s.id } })}>{s.status === "finalized" ? "Review & approve" : "Review & ratify"}</Button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
+    <div className="space-y-6">
+      {settings.data?.gps_enabled && (
+        <Notice tone="info">
+          GPS enforcement is on (students must be within {settings.data.gps_default_radius_m} m):
+          choose the classroom next to <b>Start</b>. Rooms are saved in the Classrooms tab by the
+          programme coordinator or dean.
+        </Notice>
       )}
-
-      <div className="mx-auto grid max-w-5xl gap-8 px-6 pb-16 md:grid-cols-2">
-        <section className="rounded-xl border bg-card p-6">
-          <h2 className="text-lg font-semibold">Your subjects</h2>
-          <form onSubmit={addSubject} className="mt-4 grid grid-cols-2 gap-3">
-            <Input
-              placeholder="Subject name"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="col-span-2"
-            />
-            <Input
-              placeholder="Code / Activation Code (e.g. CS101)"
-              required
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              className="col-span-2"
-            />
-
-            <div className="col-span-2 grid grid-cols-2 gap-2">
-              <Select value={course} onValueChange={setCourse}>
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select Course" />
-                </SelectTrigger>
-                <SelectContent>
-                  {COURSE_OPTIONS.map((c) => (
-                    <SelectItem key={c} value={c}>
-                      {c}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <Select value={sem} onValueChange={setSem}>
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="Select Semester" />
-                </SelectTrigger>
-                <SelectContent>
-                  {SEMESTER_OPTIONS.map((s) => (
-                    <SelectItem key={s} value={s}>
-                      {s}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <Button className="col-span-2 mt-1">Add Subject</Button>
-          </form>
-
-          <ul className="mt-6 divide-y">
-            {subjects.data?.map((s: any) => {
-              const displayActCode = s.code || 'SUB-ACT';
-              return (
-                <li key={s.id} className="flex items-center justify-between py-3">
-                  <div>
-                    <div className="font-medium">{s.name}</div>
-                    <div className="text-xs text-muted-foreground">{[s.code, s.course, s.semester].filter(Boolean).join(" · ")}</div>
-                    <div className="mt-1.5 flex items-center gap-2">
-                      <div className="flex items-center gap-1 text-xs">
-                        <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
-                        <code className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-xs font-semibold text-primary">
-                          {displayActCode}
-                        </code>
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          className="h-5 w-5 p-0"
-                          title="Copy activation code"
-                          onClick={() => {
-                            navigator.clipboard.writeText(displayActCode);
-                            toast.success(`Copied code: ${displayActCode}`);
-                          }}
-                        >
-                          <Copy className="h-3 w-3 text-muted-foreground hover:text-foreground" />
-                        </Button>
-                      </div>
-
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-7 text-xs font-medium gap-1 px-2"
-                        onClick={() => setQrSubject(s)}
-                      >
-                        <QrCode className="h-3 w-3 text-primary" /> Activation QR
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="flex gap-1">
-                    <Button size="sm" onClick={() => start(s.id)}><Play className="mr-1 h-4 w-4" />Start</Button>
-                    <Button size="icon" variant="ghost" onClick={() => delSubject(s.id)}><Trash2 className="h-4 w-4" /></Button>
-                  </div>
-                </li>
-              );
-            })}
-            {subjects.data?.length === 0 && <li className="py-6 text-sm text-muted-foreground">Add your first subject to begin.</li>}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card title="My subjects">
+          <ul className="divide-y">
+            {subjects.data?.map((s) => (
+              <SubjectRow
+                key={s.id}
+                s={s}
+                defaultMinutes={settings.data?.default_session_minutes ?? 60}
+                gps={!!settings.data?.gps_enabled}
+                tz={tz}
+                openSessionId={mine.find((m) => m.subject_id === s.id && m.status === "open")?.id}
+              />
+            ))}
+            {subjects.data?.length === 0 && (
+              <li className="py-4 text-sm text-muted-foreground">
+                Create your first subject below.
+              </li>
+            )}
           </ul>
-        </section>
-
-        <section className="rounded-xl border bg-card p-6">
-          <h2 className="text-lg font-semibold">Past sessions</h2>
-          <ul className="mt-4 divide-y">
-            {sessions.data?.map((s: any) => (
-              <li key={s.id} className="flex items-center justify-between py-3">
-                <button className="text-left" onClick={() => nav({ to: "/session/$id", params: { id: s.id } })}>
-                  <div className="flex items-center gap-2 font-medium">{s.subjects?.name}<StatusBadge status={s.status === "open" && new Date(s.expires_at) <= new Date() ? "finalized" : s.status} /></div>
+          <NewSubject
+            teacherId={uid}
+            onCreated={() => qc.invalidateQueries({ queryKey: ["my-subjects"] })}
+          />
+        </Card>
+        <Card title="Recent sessions">
+          <ul className="divide-y text-sm">
+            {mine.slice(0, 30).map((s) => (
+              <li key={s.id} className="flex items-center justify-between gap-2 py-2.5">
+                <div>
+                  <Link
+                    to="/session/$id"
+                    params={{ id: s.id }}
+                    className="font-medium hover:underline"
+                  >
+                    {s.subject_name}{" "}
+                    <span className="text-muted-foreground">({s.subject_code})</span>
+                  </Link>
                   <div className="text-xs text-muted-foreground">
-                    {fmtDay(s.created_at)}, {fmtDate(s.created_at)} · {fmtTime(s.created_at)} · {s.attendance?.[0]?.count ?? 0} present
+                    {formatInZone(s.started_at, tz)}
                   </div>
-                </button>
-                <Button size="icon" variant="ghost" onClick={() => exportSession(s.id, s.subjects?.name ?? "subject", s.created_at)}><Download className="h-4 w-4" /></Button>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="tabular-nums">
+                    {s.present_count}/{s.roster_count}
+                  </span>
+                  <StatusBadge status={s.status} />
+                </div>
               </li>
             ))}
-            {sessions.data?.length === 0 && <li className="py-6 text-sm text-muted-foreground">No sessions yet.</li>}
+            {mine.length === 0 && <li className="py-4 text-muted-foreground">No sessions yet.</li>}
           </ul>
-        </section>
+        </Card>
       </div>
-
-      {/* Modal Dialog for Student Activation QR Code */}
-      <Dialog open={!!qrSubject} onOpenChange={(open) => !open && setQrSubject(null)}>
-        {qrSubject && (
-          <DialogContent className="max-w-md text-center">
-            <DialogHeader className="text-center sm:text-center">
-              <DialogTitle className="text-xl font-bold">{qrSubject.name}</DialogTitle>
-              <DialogDescription>
-                Student Account Activation QR Code
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="my-4 flex flex-col items-center">
-              <div className="rounded-xl bg-card p-4 border shadow-sm">
-                <QRCodeSVG
-                  value={`${PUBLIC_ORIGIN}/activate?code=${qrSubject.code}`}
-                  size={240}
-                  level="M"
-                />
-              </div>
-
-              <div className="mt-4 flex flex-col items-center gap-1">
-                <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  Activation Code
-                </span>
-                <div className="flex items-center gap-2">
-                  <code className="rounded-md bg-primary/10 px-3 py-1 font-mono text-xl font-bold text-primary tracking-wider">
-                    {qrSubject.code}
-                  </code>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      navigator.clipboard.writeText(qrSubject.code);
-                      toast.success(`Copied activation code: ${qrSubject.code}`);
-                    }}
-                  >
-                    <Copy className="mr-1 h-3.5 w-3.5" /> Copy
-                  </Button>
-                </div>
-              </div>
-
-              <p className="mt-4 text-xs text-muted-foreground max-w-xs">
-                Students can point their camera at this QR code to open the Student Activation page pre-filled with this code!
-              </p>
-            </div>
-          </DialogContent>
-        )}
-      </Dialog>
-    </main>
+    </div>
   );
 }
 
-function RoleRequests() {
+function SubjectRow({
+  s,
+  defaultMinutes,
+  gps,
+  tz,
+  openSessionId,
+}: {
+  s: Subject;
+  defaultMinutes: number;
+  gps: boolean;
+  tz: string;
+  openSessionId: string | undefined;
+}) {
+  const nav = useNavigate();
   const qc = useQueryClient();
-  const reqs = useQuery({
-    queryKey: ["role-requests"],
+  const [minutes, setMinutes] = useState(defaultMinutes);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [shownCode, setShownCode] = useState<{ code: string; expires_at: string } | null>(null);
+  const [showCodes, setShowCodes] = useState(false);
+  const codes = useQuery({
+    queryKey: ["subject-codes", s.id],
+    enabled: showCodes,
     queryFn: async () =>
-      ((await (supabase as any).from("role_requests").select("id, email, requested_role, created_at").eq("status", "pending").order("created_at")).data ?? []) as { id: string; email: string; requested_role: string; created_at: string }[],
+      unwrap(
+        await supabase
+          .from("subject_activation_codes")
+          .select("id, expires_at, revoked_at, created_at")
+          .eq("subject_id", s.id)
+          .order("created_at", { ascending: false }),
+      ),
   });
-  async function decide(id: string, approve: boolean) {
-    const { error } = await (supabase as any).rpc("decide_role_request", { _id: id, _approve: approve });
-    if (error) { toast.error(error.message); return; }
-    toast.success(approve ? "Approved" : "Rejected");
-    qc.invalidateQueries({ queryKey: ["role-requests"] });
+
+  useEffect(() => setMinutes(defaultMinutes), [defaultMinutes]);
+
+  // GPS centre: a saved classroom (works from a laptop) or this device's own location.
+  const rooms = useClassrooms(gps);
+  const roomKey = `scanmark_room_${s.id}`;
+  const [room, setRoom] = useState<string>(() => {
+    try {
+      return localStorage.getItem(roomKey) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const roomValid = room === "device" || !!rooms.data?.some((r) => r.id === room);
+  // With exactly one saved classroom there is nothing to choose.
+  useEffect(() => {
+    if (gps && !roomValid && rooms.data?.length === 1) setRoom(rooms.data[0]!.id);
+  }, [gps, roomValid, rooms.data]);
+
+  async function start() {
+    setBusy(true);
+    setErr(null);
+    try {
+      let location = null;
+      let classroomId: string | null = null;
+      if (gps && room !== "device") {
+        if (!roomValid) {
+          setErr(
+            rooms.data?.length
+              ? "Choose the classroom in the dropdown next to Start (or “This phone's location”)."
+              : "No classrooms are saved yet. Ask the programme coordinator or dean to add this room in the Classrooms tab, or choose “This phone's location” and start from your phone.",
+          );
+          return;
+        }
+        classroomId = room;
+      } else if (gps) {
+        const loc = await getBrowserLocation();
+        if (!loc.ok) {
+          setErr(loc.message);
+          return;
+        }
+        if (loc.accuracy === null || loc.accuracy > MAX_CENTRE_ACCURACY_M) {
+          setErr(
+            `This device's location is too imprecise (${loc.accuracy === null ? "unknown accuracy" : `±${Math.round(loc.accuracy)} m`}). ` +
+              "Laptops usually guess location from the internet connection. Start the session from your phone with GPS / precise location on, inside the classroom.",
+          );
+          return;
+        }
+        location = { lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy };
+      }
+      try {
+        localStorage.setItem(roomKey, room);
+      } catch {
+        // storage unavailable: the choice is just not remembered
+      }
+      const r = await startSessionFn({ data: { subjectId: s.id, minutes, location, classroomId } });
+      if (!r.ok) {
+        setErr(r.message);
+        return;
+      }
+      qc.invalidateQueries({ queryKey: ["session-summaries"] });
+      nav({ to: "/session/$id", params: { id: r.sessionId } });
+    } finally {
+      setBusy(false);
+    }
   }
-  if (!reqs.data?.length) return null;
+
+  async function newCode() {
+    const r = await issueSubjectCode({ data: { subjectId: s.id, hours: 168 } });
+    if (!r.ok) {
+      toast.error(r.message);
+      return;
+    }
+    setShownCode({ code: r.code, expires_at: r.expires_at });
+    qc.invalidateQueries({ queryKey: ["subject-codes", s.id] });
+  }
+
   return (
-    <section className="mx-auto mb-8 max-w-5xl px-6">
-      <div className="rounded-xl border border-primary/40 bg-card p-6">
-        <h2 className="text-lg font-semibold">Account requests</h2>
-        <ul className="mt-3 divide-y">
-          {reqs.data.map((r) => (
-            <li key={r.id} className="flex items-center justify-between py-3">
-              <div>
-                <div className="font-medium">{r.email}</div>
-                <div className="text-xs text-muted-foreground">Wants: {r.requested_role === "coordinator" ? "Program coordinator" : "Dean"} · {fmtDate(r.created_at)}</div>
-              </div>
-              <div className="flex gap-2">
-                <Button size="sm" onClick={() => decide(r.id, true)}>Approve</Button>
-                <Button size="sm" variant="outline" onClick={() => decide(r.id, false)}>Reject</Button>
-              </div>
+    <li className="space-y-2 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="font-medium">{s.name}</div>
+          <div className="text-xs text-muted-foreground">
+            {s.code} · {s.course} · Sem {s.semester}
+          </div>
+        </div>
+        {openSessionId ? (
+          <Button size="sm" asChild>
+            <Link to="/session/$id" params={{ id: openSessionId }}>
+              Open live session
+            </Link>
+          </Button>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            {gps && (
+              <select
+                aria-label="Classroom"
+                className="h-8 max-w-[11rem] rounded-md border bg-background px-2 text-sm"
+                value={roomValid ? room : ""}
+                onChange={(e) => setRoom(e.target.value)}
+              >
+                <option value="">Classroom…</option>
+                {rooms.data?.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+                <option value="device">This phone&apos;s location</option>
+              </select>
+            )}
+            <Input
+              type="number"
+              min={5}
+              max={480}
+              value={minutes}
+              onChange={(e) => setMinutes(Number(e.target.value))}
+              className="h-8 w-20"
+              aria-label="Duration in minutes"
+            />
+            <span className="text-xs text-muted-foreground">min</span>
+            <Button size="sm" onClick={start} disabled={busy || minutes < 5 || minutes > 480}>
+              <Play className="mr-1 h-4 w-4" />
+              Start
+            </Button>
+          </div>
+        )}
+      </div>
+      {err && <Notice tone="error">{err}</Notice>}
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onClick={newCode}>
+          <KeyRound className="mr-1 h-4 w-4" />
+          New class code
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setShowCodes((v) => !v)}>
+          {showCodes ? "Hide codes" : "Manage codes"}
+        </Button>
+      </div>
+      {shownCode && (
+        <Notice tone="success">
+          Class code <span className="font-mono text-base font-bold">{shownCode.code}</span> (valid
+          until {formatInZone(shownCode.expires_at, tz)}). It is shown only now — activated students
+          enter it on their check-in page or home page to join this subject.
+        </Notice>
+      )}
+      {showCodes && (
+        <ul className="space-y-1 text-xs">
+          {codes.data?.map((c) => (
+            <li key={c.id} className="flex items-center justify-between gap-2">
+              <span>
+                Issued {formatInZone(c.created_at, tz)} ·{" "}
+                {c.revoked_at
+                  ? "revoked"
+                  : new Date(c.expires_at) < new Date()
+                    ? "expired"
+                    : `valid until ${formatInZone(c.expires_at, tz)}`}
+              </span>
+              {!c.revoked_at && new Date(c.expires_at) > new Date() && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 text-destructive"
+                  onClick={async () => {
+                    const r = await revokeSubjectCode({ data: { codeId: c.id } });
+                    if (!r.ok) toast.error(r.message);
+                    qc.invalidateQueries({ queryKey: ["subject-codes", s.id] });
+                  }}
+                >
+                  Revoke
+                </Button>
+              )}
             </li>
           ))}
+          {codes.data?.length === 0 && <li className="text-muted-foreground">No codes issued.</li>}
         </ul>
-      </div>
-    </section>
+      )}
+    </li>
   );
 }
 
-function TeacherProfile({ roles }: { roles: string[] }) {
-  const [user, setUser] = useState<{ email: string; name: string; designation: string } | null>(null);
-  const [editing, setEditing] = useState(false);
-  const [nameVal, setNameVal] = useState("");
-  const [desigVal, setDesigVal] = useState("");
-
-  const defaultRoleDesig = roles.filter((r) => r !== "student").map((r) => (r === "coordinator" ? "Program Coordinator" : r === "dean" ? "Dean" : "Faculty / Professor")).join(" · ") || "Faculty";
-
-  useEffect(() => {
-    supabase.auth.getUser().then(({ data }) => {
-      const u = data.user;
-      if (u) {
-        setUser({
-          email: u.email ?? "",
-          name: (u.user_metadata?.['full_name'] as string) || "",
-          designation: (u.user_metadata?.['designation'] as string) || "",
-        });
-      }
-    });
-  }, []);
-
-  async function save(e: React.FormEvent) {
+function NewSubject({
+  teacherId,
+  onCreated,
+}: {
+  teacherId: string | undefined;
+  onCreated: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [courseMenuOpen, setCourseMenuOpen] = useState(false);
+  const [f, setF] = useState({ name: "", code: "", courses: [] as string[], semester: "" });
+  const [err, setErr] = useState<string | null>(null);
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
-    const name = nameVal.trim();
-    const designation = desigVal.trim();
-    if (name.length < 2 || name.length > 100) { toast.error("Enter your full name"); return; }
-    const finalDesig = designation || defaultRoleDesig;
-    const { error } = await supabase.auth.updateUser({
-      data: { full_name: name, designation: finalDesig }
-    });
-    if (error) { toast.error(error.message); return; }
-    setUser((u) => (u ? { ...u, name, designation: finalDesig } : u));
-    setEditing(false);
-    toast.success("Profile updated");
+    if (!teacherId) return;
+    if (f.courses.length === 0) {
+      setErr("Select at least one course / stream.");
+      return;
+    }
+    const { error } = await supabase.from("subjects").insert(
+      f.courses.map((course) => ({
+        teacher_id: teacherId,
+        name: f.name,
+        code: f.code,
+        course,
+        semester: f.semester,
+      })),
+    );
+    if (error) {
+      setErr(
+        error.code === "23505"
+          ? "A subject with this code already exists for one or more selected courses and semesters. Remove those courses or use a section suffix, e.g. CS101-A."
+          : error.message,
+      );
+      return;
+    }
+    setF({ name: "", code: "", courses: [], semester: "" });
+    setOpen(false);
+    setErr(null);
+    onCreated();
   }
-
-  if (!user) return null;
-  const currentDesig = user.designation || defaultRoleDesig;
-
-  if (editing) return (
-    <form onSubmit={save} className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg border bg-card shadow-xs">
-      <Input
-        autoFocus
-        className="h-8 w-32 text-xs"
-        placeholder="Full Name"
-        value={nameVal}
-        onChange={(e) => setNameVal(e.target.value)}
-      />
-      <Input
-        className="h-8 w-36 text-xs"
-        placeholder="Designation"
-        value={desigVal}
-        onChange={(e) => setDesigVal(e.target.value)}
-      />
-      <Button size="sm" className="h-8 text-xs" type="submit">Save</Button>
-      <Button size="sm" variant="ghost" className="h-8 text-xs px-2" type="button" onClick={() => setEditing(false)}>Cancel</Button>
-    </form>
-  );
-
+  if (!open)
+    return (
+      <Button className="mt-3" size="sm" variant="outline" onClick={() => setOpen(true)}>
+        <Plus className="mr-1 h-4 w-4" />
+        Add subject
+      </Button>
+    );
   return (
-    <button
-      type="button"
-      onClick={() => {
-        setNameVal(user.name);
-        setDesigVal(user.designation || defaultRoleDesig);
-        setEditing(true);
-      }}
-      className="flex items-center gap-2 rounded-full border bg-card px-3 py-1 text-left hover:border-primary/50 transition-colors shadow-2xs"
-      title="Click to edit Name and Designation"
-    >
-      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-primary/15 text-xs font-bold text-primary">
-        {(user.name || user.email)[0]?.toUpperCase()}
-      </span>
-      <span className="leading-tight">
-        <span className="block text-sm font-semibold text-foreground">{user.name || "Add your name"}</span>
-        <span className="block text-[11px] font-medium text-primary">{currentDesig}</span>
-      </span>
-    </button>
+    <form onSubmit={submit} className="mt-4 grid gap-3 rounded-lg border p-4 sm:grid-cols-2">
+      {err && (
+        <div className="sm:col-span-2">
+          <Notice tone="error">{err}</Notice>
+        </div>
+      )}
+      <div className="space-y-1 sm:col-span-2">
+        <Label htmlFor="sn">Subject name</Label>
+        <Input
+          id="sn"
+          required
+          maxLength={120}
+          value={f.name}
+          onChange={(e) => setF({ ...f, name: e.target.value })}
+        />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="sc">Code</Label>
+        <Input
+          id="sc"
+          required
+          maxLength={30}
+          pattern="[A-Za-z0-9][A-Za-z0-9._/\-]*"
+          value={f.code}
+          onChange={(e) => setF({ ...f, code: e.target.value })}
+        />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="ss">Semester</Label>
+        <Input
+          id="ss"
+          required
+          maxLength={20}
+          value={f.semester}
+          onChange={(e) => setF({ ...f, semester: e.target.value })}
+        />
+      </div>
+      <div className="space-y-1 sm:col-span-2">
+        <fieldset>
+          <legend className="text-sm font-medium">Course / stream</legend>
+          <p className="mb-2 text-xs text-muted-foreground">
+            Select every programme for this subject. A separate subject will be created for each
+            selected course.
+          </p>
+          <Popover open={courseMenuOpen} onOpenChange={setCourseMenuOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                aria-expanded={courseMenuOpen}
+                className="w-full justify-between font-normal"
+              >
+                <span className="truncate text-left">
+                  {f.courses.length > 0 ? f.courses.join(", ") : "Select programme(s)…"}
+                </span>
+                <ChevronDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-[var(--radix-popover-trigger-width)] p-2">
+              <div className="grid gap-1">
+                {PROGRAMMES.map((p) => (
+                  <label
+                    key={p.code}
+                    className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-2 text-sm hover:bg-accent"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={f.courses.includes(p.name)}
+                      onChange={(e) =>
+                        setF((current) => ({
+                          ...current,
+                          courses: e.target.checked
+                            ? [...current.courses, p.name]
+                            : current.courses.filter((course) => course !== p.name),
+                        }))
+                      }
+                    />
+                    {p.name}
+                  </label>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+        </fieldset>
+      </div>
+      <div className="flex gap-2 sm:col-span-2">
+        <Button size="sm">Create</Button>
+        <Button size="sm" type="button" variant="ghost" onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
+      </div>
+    </form>
   );
 }

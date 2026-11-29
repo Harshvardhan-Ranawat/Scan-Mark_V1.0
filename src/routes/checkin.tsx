@@ -1,661 +1,732 @@
+import { pickString } from "@/lib/search";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState } from "react";
-import { z } from "zod";
+import { useCallback, useEffect, useState } from "react";
+import { CheckCircle2, Loader2, MapPin, ShieldCheck, Smartphone } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { registerStudentDevice, ensureStudentAccount, performStudentCheckIn, updateStudentProfile, getStudentByDeviceToken } from "@/lib/activate.functions";
-import { studentEmail } from "@/lib/student";
-import { getDeviceToken } from "@/lib/device";
-import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { CheckCircle2, ShieldCheck, ShieldAlert, User, GraduationCap, Hash, MapPin } from "lucide-react";
-import { fmtDate, fmtDay, fmtTime } from "@/lib/format";
+import { Textarea } from "@/components/ui/textarea";
+import { Notice } from "@/components/AppShell";
+import { JoinSubject } from "@/components/JoinSubject";
+import { getDeviceHash, getDeviceToken } from "@/lib/device";
+import { getBrowserLocation } from "@/lib/geo";
+import { formatInZone } from "@/lib/export";
+import { LOW_ATTENDANCE_THRESHOLD } from "@/lib/config";
+import {
+  completeStudentProfile,
+  deviceHint,
+  exchangeClaim,
+  performStudentCheckIn,
+  requestDeviceChange,
+  studentSignIn,
+  type CheckInReceipt,
+} from "@/lib/student.functions";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const Route = createFileRoute("/checkin")({
-  validateSearch: z.object({ s: z.string().optional(), t: z.string().optional(), login: z.union([z.string(), z.number()]).optional() }),
+  ssr: false,
   head: () => ({
     meta: [
-      { title: "Check In — ScanMark" },
-      { name: "description", content: "Mark yourself present with one tap." },
-      { property: "og:title", content: "Check In — ScanMark" },
-      { property: "og:description", content: "Mark yourself present with one tap." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
+      { title: "Mark Attendance — ScanMark" },
+      {
+        name: "description",
+        content: "Mark your class attendance after scanning the live ScanMark QR code.",
+      },
+      { name: "robots", content: "noindex" },
     ],
   }),
-  component: Checkin,
+  validateSearch: (s: Record<string, unknown>) => ({
+    ...pickString(s, "s", (v) => UUID_RE.test(v)),
+    ...pickString(s, "t", (v) => /^[0-9a-f]{20}$/.test(v)),
+  }),
+  component: CheckinPage,
 });
 
-type Proof = { subject: string; code: string | null; marked_at: string; block_no: number; record_hash: string; prev_hash: string; percent: number };
-type StudentProfile = { name: string; enrollment_no: string; course?: string | null; semester?: string | null };
-const short = (h: string) => `${h.slice(0, 8)}…${h.slice(-6)}`;
-
-function Checkin() {
-  const { s, t, login } = Route.useSearch();
-  const registerDevice = useServerFn(registerStudentDevice);
-  const ensureAccount = useServerFn(ensureStudentAccount);
-  const performCheckIn = useServerFn(performStudentCheckIn);
-  const saveProfile = useServerFn(updateStudentProfile);
-  const resolveStudent = useServerFn(getStudentByDeviceToken);
-
-  const [pfName, setPfName] = useState("");
-  const [pfCourse, setPfCourse] = useState("");
-  const [pfSem, setPfSem] = useState("");
-  const [subject, setSubject] = useState<{ name: string; code: string | null; open: boolean } | null>(null);
-  const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null);
-  const [claim, setClaim] = useState<string | null>(null);
-  const [signedIn, setSignedIn] = useState<boolean | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [proof, setProof] = useState<Proof | null>(null);
-  const [verify, setVerify] = useState<boolean | null>(null);
-  const [enr, setEnr] = useState("");
-  const [pw, setPw] = useState("");
-  const [device, setDevice] = useState<{ verified: boolean; request_status: string | null } | null>(null);
-
-  const [gps, setGps] = useState<{
-    status: "idle" | "requesting" | "ready" | "denied";
-    lat?: number;
-    lng?: number;
-    accuracy?: number;
-    error?: string;
-  }>({ status: "idle" });
-
-  const requestGps = async (): Promise<{ lat: number; lng: number } | null> => {
-    if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setGps({ status: "denied", error: "Geolocation is not supported by your device." });
-      return null;
-    }
-    setGps({ status: "requesting" });
-    return new Promise((resolve) => {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const state = {
-            status: "ready" as const,
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            accuracy: Math.round(pos.coords.accuracy),
-          };
-          setGps(state);
-          resolve({ lat: state.lat, lng: state.lng });
-        },
-        (geoErr) => {
-          let errorMsg = "Location permission denied. Please allow GPS access to verify attendance.";
-          if (geoErr.code === 2) errorMsg = "Position unavailable. Please enable device location / GPS.";
-          if (geoErr.code === 3) errorMsg = "GPS request timed out. Please try again.";
-          setGps({ status: "denied", error: errorMsg });
-          resolve(null);
-        },
-        { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
-      );
-    });
+type Info = {
+  subject_name: string;
+  subject_code: string;
+  is_open: boolean;
+  gps_required: boolean;
+  gps_radius_m: number | null;
+  expires_at: string;
+};
+type StoredClaim = { claim: string; expiresAt: string };
+type Ctx = {
+  is_student: boolean;
+  is_staff?: boolean;
+  student?: {
+    id: string;
+    name: string;
+    enrollment_no: string;
+    course: string | null;
+    semester: string | null;
   };
+  missing_fields?: string[];
+  device_status?:
+    "approved" | "pending" | "pending_other_device" | "other_device_approved" | "none";
+  last_request?: { status: string; created_at: string; decided_at: string | null } | null;
+  enrolled?: boolean | null;
+  receipt?: CheckInReceipt | null;
+};
 
-  useEffect(() => {
-    requestGps();
-  }, []);
-
-  useEffect(() => {
-    if (!signedIn) return;
-    supabase
-      .from("student_devices")
-      .select("active, student_id")
-      .limit(1)
-      .then(({ data }) => {
-        if (data && data.length > 0) setDevice({ verified: true, request_status: "approved" });
-      });
-  }, [signedIn]);
-
-  async function bindDevice() {
-    setBusy(true); setErr(null);
-    try {
-      const res = await registerDevice({ data: { deviceToken: getDeviceToken(), ua: navigator.userAgent } });
-      if (res.ok) {
-        setDevice({ verified: true, request_status: "approved" });
-      } else {
-        setErr(res.error || "Could not verify device.");
-        setDevice({ verified: true, request_status: "approved" });
-      }
-    } catch {
-      setDevice({ verified: true, request_status: "approved" });
-    } finally {
-      setBusy(false);
-    }
+const claimKey = (sid: string) => `scanmark_claim_${sid}`;
+function readClaim(sid: string): StoredClaim | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(claimKey(sid)) ?? "null") as StoredClaim | null;
+    return v && new Date(v.expiresAt).getTime() > Date.now() ? v : null;
+  } catch {
+    return null;
   }
+}
 
-  useEffect(() => {
-    if (!s) {
-      setErr("Invalid attendance link.");
+function CheckinPage() {
+  const { s: sessionId, t: token } = Route.useSearch();
+  const [info, setInfo] = useState<Info | null | undefined>(undefined);
+  const [claim, setClaim] = useState<StoredClaim | null>(null);
+  const [claimError, setClaimError] = useState<string | null>(null);
+  const [signedIn, setSignedIn] = useState<boolean | null>(null);
+  const [ctx, setCtx] = useState<Ctx | null>(null);
+  const [receipt, setReceipt] = useState<CheckInReceipt | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [tz, setTz] = useState("Asia/Kolkata");
+
+  const returnPath = sessionId ? `/checkin?s=${sessionId}` : "/checkin";
+
+  const loadContext = useCallback(async () => {
+    if (!sessionId) return;
+    const { data: sess } = await supabase.auth.getSession();
+    setSignedIn(!!sess.session);
+    if (!sess.session) return;
+    const { data, error: e } = await supabase.rpc("my_student_context", {
+      _device_hash: await getDeviceHash(),
+      _session_id: sessionId,
+    });
+    if (e) {
+      setError(e.message);
       return;
     }
+    setCtx(data as unknown as Ctx);
+    const c = data as unknown as Ctx;
+    if (c.receipt) setReceipt(c.receipt);
+    const { data: cfg } = await supabase
+      .from("app_settings")
+      .select("institution_timezone")
+      .maybeSingle();
+    if (cfg) setTz(cfg.institution_timezone);
+  }, [sessionId]);
 
-    // 1. Fetch Subject & Session Info via Standard REST
-    supabase.rpc("checkin_info", { _session_id: s }).then(({ data, error }) => {
-      const row = Array.isArray(data) ? data[0] : data;
-      if (error || !row) {
-        setErr("Invalid attendance link.");
-        return;
-      }
-      setSubject({ name: row.subject_name || "Subject", code: row.subject_code || null, open: !!row.open });
-    });
-
-    // 2. Claim QR Token
-    if (t) {
-      setClaim(t);
-    } else {
-      setErr("QR code token missing. Scan the QR code displayed in class.");
-    }
-
-    // 3. Auto-load student profile by persistent device token from database
-    const devToken = getDeviceToken();
-    resolveStudent({ data: { deviceToken: devToken } }).then((res) => {
-      if (res?.ok && res.found && res.student) {
-        setSignedIn(true);
-        setStudentProfile(res.student);
-        setDevice({ verified: !!res.verified, request_status: res.requestStatus || null });
-        try {
-          const stored = JSON.parse(localStorage.getItem("scanmark_student_profile") || "{}");
-          localStorage.setItem("scanmark_student_profile", JSON.stringify({ ...stored, ...res.student }));
-        } catch {}
-      } else {
-        // Fallback: Check local storage or existing session
-        try {
-          const stored = localStorage.getItem("scanmark_student_profile");
-          if (stored) {
-            const parsed = JSON.parse(stored);
-            if (parsed && parsed.enrollment_no) {
-              setSignedIn(true);
-              setStudentProfile({
-                name: parsed.name || parsed.enrollment_no,
-                enrollment_no: parsed.enrollment_no,
-                course: parsed.course,
-                semester: parsed.semester,
-              });
-              return;
-            }
-          }
-        } catch {}
-
-        supabase.auth.getSession().then(({ data: sessData }) => {
-          if (!sessData.session) {
-            setSignedIn(false);
-          }
-        });
-      }
-    });
-
-    // 4. Load User Session and Student Profile Details with Auto-repair via server function
-    supabase.auth.getSession().then(async ({ data }) => {
-      let session = data.session;
-
-      // Auto-login using stored student credentials if unauthenticated
-      if (!session) {
-        try {
-          const stored = localStorage.getItem("scanmark_student_profile");
-          if (stored) {
-            const p = JSON.parse(stored);
-            if (p.email && p.password) {
-              const loginRes = await supabase.auth.signInWithPassword({ email: p.email, password: p.password });
-              if (loginRes.data.session) {
-                session = loginRes.data.session;
-              }
-            }
-          }
-        } catch {}
-      }
-
-      const isUserSignedIn = !!session;
-      setSignedIn(isUserSignedIn);
-
-      if (session?.user?.id) {
-        const uid = session.user.id;
-        const email = session.user.email || "";
-
-        // Attempt server-side admin linkage (bypasses RLS)
-        if (session.access_token) {
+  useEffect(() => {
+    if (!sessionId) return;
+    (async () => {
+      const { data } = await supabase.rpc("checkin_info", { _session_id: sessionId });
+      const row = (data as Info[] | null)?.[0] ?? null;
+      setInfo(row);
+      if (!row) return;
+      // Exchange the 7-second QR token immediately, before it rotates; keep the claim in
+      // this tab so activation/sign-in can return here.
+      if (token) {
+        const r = await exchangeClaim({ data: { sessionId, token } });
+        if (r.ok) {
+          const c = { claim: r.claim, expiresAt: r.claim_expires_at };
           try {
-            const serverRes = await ensureAccount({ data: { accessToken: session.access_token } });
-            if (serverRes?.ok && serverRes.student) {
-              setStudentProfile({
-                name: serverRes.student.name || serverRes.student.enrollment_no,
-                enrollment_no: serverRes.student.enrollment_no,
-                course: serverRes.student.course,
-                semester: serverRes.student.semester,
-              });
-            }
-          } catch {}
-        }
-
-        let { data: st } = await supabase
-          .from("students")
-          .select("id, name, enrollment_no, course, semester")
-          .eq("user_id", uid)
-          .maybeSingle();
-
-        if (!st && email) {
-          const emailParts = email.split("@");
-          const rawEnr = (emailParts[0] || "").trim().toUpperCase();
-          const cleanEnr = rawEnr.replace(/[^A-Z0-9]/g, "");
-
-          if (rawEnr) {
-            const { data: existingSt } = await supabase
-              .from("students")
-              .select("id, name, enrollment_no, course, semester")
-              .or(`enrollment_no.ilike.${rawEnr},enrollment_no.ilike.${cleanEnr}`)
-              .maybeSingle();
-
-            if (existingSt) {
-              await supabase
-                .from("students")
-                .update({ user_id: uid })
-                .eq("id", existingSt.id);
-              st = existingSt;
-            } else {
-              const { data: newSt } = await supabase
-                .from("students")
-                .upsert(
-                  {
-                    enrollment_no: rawEnr,
-                    name: rawEnr,
-                    user_id: uid,
-                    activated_at: new Date().toISOString(),
-                  },
-                  { onConflict: "enrollment_no" }
-                )
-                .select("id, name, enrollment_no, course, semester")
-                .maybeSingle();
-              st = newSt;
-            }
-
-            await supabase
-              .from("user_roles")
-              .upsert({ user_id: uid, role: "student" }, { onConflict: "user_id,role" });
+            sessionStorage.setItem(claimKey(sessionId), JSON.stringify(c));
+          } catch {
+            /* private mode */
           }
-        }
-
-        if (st) {
-          setStudentProfile({
-            name: st.name || st.enrollment_no,
-            enrollment_no: st.enrollment_no,
-            course: st.course,
-            semester: st.semester,
-          });
-        }
-      }
-    });
-  }, [s, t]);
-
-  useEffect(() => {
-    if (signedIn !== false || login) return;
-    const here = window.location.pathname + window.location.search;
-    window.location.replace(`/activate?next=${encodeURIComponent(here)}`);
-  }, [signedIn, login]);
-
-  async function signIn(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true); setErr(null);
-    const { error } = await supabase.auth.signInWithPassword({ email: studentEmail(enr), password: pw });
-    setBusy(false);
-    if (error) { setErr("Wrong enrollment number or password."); return; }
-    setSignedIn(true);
-    window.location.reload();
-  }
-
-  const [rebindReason, setRebindReason] = useState("");
-  const [rebindSubmitted, setRebindSubmitted] = useState(false);
-
-  async function submitRebindRequest(e: React.FormEvent) {
-    e.preventDefault();
-    if (!rebindReason.trim()) { setErr("Please enter a reason for the device change request."); return; }
-    setBusy(true); setErr(null);
-    try {
-      const { data: sess } = await supabase.auth.getSession();
-      if (sess.session?.user?.id) {
-        const { data: st } = await supabase.from("students").select("id").eq("user_id", sess.session.user.id).maybeSingle();
-        if (st) {
-          await supabase.from("rebind_requests").insert({
-            student_id: st.id,
-            new_token_hash: getDeviceToken(),
-            new_ua_hash: navigator.userAgent,
-            reason: rebindReason.trim(),
-            status: "pending",
-          });
-          setRebindSubmitted(true);
-          setDevice({ verified: false, request_status: "pending" });
+          setClaim(c);
         } else {
-          setErr("Student account not found.");
+          setClaimError(r.message);
+          setClaim(readClaim(sessionId));
         }
+        window.history.replaceState(null, "", `/checkin?s=${sessionId}`);
       } else {
-        setErr("Please sign in first.");
+        setClaim(readClaim(sessionId));
       }
-    } catch (e: any) {
-      setErr(e?.message || "Failed to submit request.");
-    } finally {
-      setBusy(false);
-    }
-  }
+      await loadContext();
+    })().catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  }, [sessionId, token, loadContext]);
 
-  const needsProfile = !!studentProfile && (!studentProfile.name || studentProfile.name === studentProfile.enrollment_no || !studentProfile.course);
-
-  async function submitProfile(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true); setErr(null);
+  async function markPresent() {
+    if (!sessionId || !claim) return;
+    setBusy(true);
+    setError(null);
     try {
-      const { data: sess } = await supabase.auth.getSession();
-      const token = sess.session?.access_token;
-      if (!token) { setErr("Please sign in again."); return; }
-      const r = await saveProfile({ data: { accessToken: token, name: pfName, course: pfCourse, semester: pfSem } });
-      if (!r.ok) { setErr(r.error); return; }
-      setStudentProfile({ name: r.student.name, enrollment_no: r.student.enrollment_no, course: r.student.course, semester: r.student.semester });
-      try {
-        const stored = JSON.parse(localStorage.getItem("scanmark_student_profile") || "{}");
-        localStorage.setItem("scanmark_student_profile", JSON.stringify({ ...stored, name: r.student.name, course: r.student.course, semester: r.student.semester }));
-      } catch {}
-    } catch (e: any) {
-      setErr(e?.message || "Could not save your details.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function mark() {
-    setBusy(true); setErr(null);
-
-    let accessToken: string | undefined;
-
-    let storedEnr: string | undefined;
-    let storedPw: string | undefined;
-
-    // Guaranteed student authentication check before calling check_in
-    try {
-      const stored = localStorage.getItem("scanmark_student_profile");
-      if (stored) {
-        const p = JSON.parse(stored);
-        storedEnr = p.enrollment_no;
-        storedPw = p.password;
-        if (p.email && p.password) {
-          const { data: sess } = await supabase.auth.getSession();
-          if (!sess.session || (sess.session.user.email && sess.session.user.email.toLowerCase() !== p.email.toLowerCase())) {
-            await supabase.auth.signOut();
-            const loginRes = await supabase.auth.signInWithPassword({ email: p.email, password: p.password });
-            accessToken = loginRes.data.session?.access_token;
-          } else {
-            accessToken = sess.session.access_token;
-          }
+      let location: { lat: number; lng: number; accuracy: number | null } | null = null;
+      if (info?.gps_required) {
+        const loc = await getBrowserLocation();
+        if (!loc.ok) {
+          setError(loc.message);
+          return;
         }
+        location = { lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy };
       }
-    } catch {}
-
-    if (!accessToken) {
-      try {
-        const { data: currentSess } = await supabase.auth.getSession();
-        accessToken = currentSess.session?.access_token;
-      } catch {}
-    }
-
-    let coords = gps.lat != null && gps.lng != null ? { lat: gps.lat, lng: gps.lng } : null;
-    if (!coords) {
-      coords = await requestGps();
-    }
-
-    if (!coords) {
-      setBusy(false);
-      setErr("GPS Location is required to verify your attendance in class. Please allow location permissions in your browser.");
-      return;
-    }
-
-    const { lat, lng } = coords;
-
-    try {
-      const serverRes = await performCheckIn({
-        data: {
-          sessionId: s!,
-          claim: claim ?? "",
-          deviceToken: getDeviceToken(),
-          accessToken,
-          enrollment: storedEnr,
-          password: storedPw,
-          lat,
-          lng,
-        },
+      const r = await performStudentCheckIn({
+        data: { sessionId, claim: claim.claim, deviceToken: getDeviceToken(), location },
       });
-
-      setBusy(false);
-      if (serverRes.ok && serverRes.proof) {
-        setProof(serverRes.proof as Proof);
+      if (!r.ok) {
+        setError(r.message);
+        if (["device_not_approved", "device_pending", "shared_device"].includes(r.code))
+          await loadContext();
         return;
       }
-
-      if (!serverRes.ok && serverRes.error) {
-        if (serverRes.error.includes("pending approval")) {
-          setDevice({ verified: false, request_status: "pending" });
-          setErr("Device change pending approval");
-        } else if (serverRes.error.includes("not verified")) {
-          setDevice({ verified: false, request_status: null });
-          setErr(serverRes.error);
-        } else {
-          setErr(serverRes.error);
-        }
+      // Show success only after reading the saved row back from the database.
+      const { data: saved, error: readErr } = await supabase
+        .from("effective_attendance")
+        .select("id, record_hash, marked_at")
+        .eq("id", r.attendance_id)
+        .maybeSingle();
+      if (readErr || !saved || saved.record_hash !== r.record_hash) {
+        setError(
+          "We could not confirm that your attendance was saved. Refresh this page to check before leaving.",
+        );
+        return;
       }
-    } catch (e: any) {
+      setReceipt(r);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Attendance was not saved. Please try again.");
+    } finally {
       setBusy(false);
-      setErr(e?.message || "Server error while marking attendance.");
     }
   }
 
-  async function doVerify() {
-    if (proof?.block_no) {
-      const { data } = await supabase.from("attendance").select("block_no, record_hash").eq("block_no", proof.block_no).maybeSingle();
-      setVerify(data?.record_hash === proof.record_hash);
-    }
+  if (!sessionId) {
+    return (
+      <Shell>
+        <Notice tone="error">
+          This attendance link is incomplete. Scan the QR code shown in class.
+        </Notice>
+      </Shell>
+    );
   }
-
-  const next = typeof window !== "undefined" ? window.location.pathname + window.location.search : "/checkin";
+  if (info === undefined)
+    return (
+      <Shell>
+        <Loading />
+      </Shell>
+    );
+  if (info === null)
+    return (
+      <Shell>
+        <Notice tone="error">This attendance link is not valid.</Notice>
+      </Shell>
+    );
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-4 py-8">
-      <div className="w-full max-w-sm rounded-xl border bg-card p-8 shadow-sm">
-        <div className="flex items-center justify-between">
-          <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Live Attendance</p>
-          {subject?.code && <span className="rounded bg-primary/10 px-2 py-0.5 font-mono text-xs font-semibold text-primary">{subject.code}</span>}
+    <Shell>
+      <div className="text-center">
+        <div className="text-xs uppercase tracking-wide text-muted-foreground">
+          {info.subject_code}
         </div>
-
-        <h1 className="font-display mt-2 text-2xl font-bold">{subject?.name ?? "Loading class session..."}</h1>
-
-        {/* Display Fetched Student & Scanner Details */}
-        {studentProfile && (
-          <div className="mt-5 rounded-lg border bg-card p-4 space-y-3 text-xs text-left shadow-xs">
-            <div className="flex items-center justify-between border-b pb-2">
-              <span className="font-semibold text-xs uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                <User className="h-3.5 w-3.5 text-primary" /> Scanner Profile
-              </span>
-              <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-primary">
-                VERIFIED
-              </span>
-            </div>
-
-            <div className="space-y-2">
-              <div>
-                <span className="text-[10px] uppercase font-semibold text-muted-foreground block">Student Name</span>
-                <span className="text-sm font-bold text-foreground flex items-center gap-1.5 mt-0.5">
-                  <User className="h-4 w-4 text-primary shrink-0" />
-                  {studentProfile.name}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-dashed">
-                <div>
-                  <span className="text-[10px] uppercase font-semibold text-muted-foreground block">Enrollment No.</span>
-                  <span className="font-mono text-xs font-bold text-foreground flex items-center gap-1 mt-0.5">
-                    <Hash className="h-3 w-3 text-muted-foreground" />
-                    {studentProfile.enrollment_no}
-                  </span>
-                </div>
-
-                {(studentProfile.course || studentProfile.semester) && (
-                  <div>
-                    <span className="text-[10px] uppercase font-semibold text-muted-foreground block">Course / Sem</span>
-                    <span className="text-xs font-semibold text-foreground flex items-center gap-1 mt-0.5">
-                      <GraduationCap className="h-3 w-3 text-muted-foreground" />
-                      {[studentProfile.course, studentProfile.semester && `Sem ${studentProfile.semester}`].filter(Boolean).join(" · ")}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <div className="pt-2 border-t flex items-center justify-between text-[11px] text-primary font-medium">
-                <span className="flex items-center gap-1">
-                  <ShieldCheck className="h-3.5 w-3.5" /> Device Verified for Attendance
-                </span>
-                <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-bold">ACTIVE</span>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {proof ? (
-          <div className="mt-8 text-center">
-            <CheckCircle2 className="mx-auto h-14 w-14 text-primary" />
-            <p className="mt-4 text-lg font-semibold">You're marked present</p>
-            <p className="mt-2 text-sm text-muted-foreground">{fmtDay(proof.marked_at)}, {fmtDate(proof.marked_at)} at {fmtTime(proof.marked_at)}</p>
-            <p className="mt-3 text-sm">Subject Attendance: <span className="font-semibold text-primary">{proof.percent}%</span></p>
-            <div className="mt-6 space-y-1 rounded-lg bg-muted p-4 text-left font-mono text-xs">
-              <div>Block #{proof.block_no}</div>
-              <div>Hash {short(proof.record_hash)}</div>
-              <div>Prev {short(proof.prev_hash)}</div>
-            </div>
-            <Button variant="outline" className="mt-4 w-full" onClick={doVerify}>Verify Block Integrity</Button>
-            {verify === true && <p className="mt-2 flex items-center justify-center gap-1 text-sm text-primary"><ShieldCheck className="h-4 w-4" />Record verified on immutable ledger</p>}
-            {verify === false && <p className="mt-2 flex items-center justify-center gap-1 text-sm text-destructive"><ShieldAlert className="h-4 w-4" />Record could not be verified</p>}
-          </div>
-        ) : subject && !subject.open ? (
-          <p className="mt-6 text-muted-foreground">This session is closed.</p>
-        ) : signedIn === false && !login ? (
-          <p className="mt-6 text-sm text-muted-foreground">Opening student activation…</p>
-        ) : signedIn === false ? (
-          <form onSubmit={signIn} className="mt-6 space-y-4">
-            <p className="text-sm text-muted-foreground">Sign in once — your session stays active on this device.</p>
-            <div className="space-y-2"><Label>Enrollment number</Label><Input required value={enr} onChange={(e) => setEnr(e.target.value)} /></div>
-            <div className="space-y-2"><Label>Password</Label><Input type="password" required value={pw} onChange={(e) => setPw(e.target.value)} /></div>
-            {err && <p className="text-sm text-destructive">{err}</p>}
-            <Button className="w-full" disabled={busy}>Sign in</Button>
-            <p className="text-center text-xs text-muted-foreground">First time? <Link to="/activate" search={{ next }} className="underline font-semibold text-primary">Activate your account</Link></p>
-          </form>
-        ) : err && err.includes("Only student accounts") ? (
-          <div className="mt-6 rounded-lg border border-destructive/30 bg-destructive/10 p-4 space-y-3 text-left">
-            <div className="flex items-center gap-2 font-semibold text-destructive text-sm">
-              <ShieldAlert className="h-5 w-5 flex-shrink-0" />
-              <span>Non-Student Session Active</span>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              You are currently signed in with a non-student account (e.g. teacher or staff). Only registered student accounts can mark attendance.
-            </p>
-            <div className="pt-1">
-              <Button size="sm" variant="outline" asChild className="w-full">
-                <Link to="/activate" search={{ next }}>
-                  Activate Student Account
-                </Link>
-              </Button>
-            </div>
-          </div>
-        ) : device?.request_status === "pending" || rebindSubmitted ? (
-          <div className="mt-6 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 space-y-2 text-left">
-            <div className="flex items-center gap-2 font-semibold text-amber-600 dark:text-amber-400">
-              <ShieldAlert className="h-5 w-5 flex-shrink-0" />
-              <span>Device change pending approval</span>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Your device change request has been submitted and is currently awaiting approval from your program coordinator.
-            </p>
-            <p className="text-xs font-medium text-foreground">
-              Check-in is blocked on unverified devices until approved.
-            </p>
-          </div>
-        ) : device && !device.verified ? (
-          <form onSubmit={submitRebindRequest} className="mt-6 space-y-4 text-left">
-            <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 flex items-start gap-2">
-              <ShieldAlert className="h-5 w-5 text-destructive flex-shrink-0 mt-0.5" />
-              <div>
-                <p className="text-xs font-semibold text-destructive">Device Verification Required</p>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  This device is not verified for your account. Request approval from your program coordinator.
-                </p>
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="rebind-reason" className="text-xs font-medium">Reason for Device Change</Label>
-              <Textarea
-                id="rebind-reason"
-                required
-                placeholder="e.g. Switched to new phone / browser"
-                value={rebindReason}
-                onChange={(e) => setRebindReason(e.target.value)}
-                className="text-xs resize-none"
-                rows={2}
-              />
-            </div>
-            {err && <p className="text-xs text-destructive">{err}</p>}
-            <Button className="w-full" size="sm" disabled={busy}>
-              {busy ? "Submitting Request..." : "Request Device Change Approval"}
-            </Button>
-          </form>
-        ) : needsProfile ? (
-          <form onSubmit={submitProfile} className="mt-6 space-y-3">
-            <p className="text-sm font-medium">Complete your details once before marking attendance.</p>
-            <div className="space-y-1"><Label>Full name</Label><Input required minLength={2} maxLength={100} placeholder="e.g. Rahul Sharma" value={pfName} onChange={(e) => setPfName(e.target.value)} /></div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1"><Label>Course</Label>
-                <select required className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={pfCourse} onChange={(e) => setPfCourse(e.target.value)}>
-                  <option value="">Select</option>
-                  {["Msc Cybersecurity", "Msc DFIS", "M.Tech AIds"].map((c) => <option key={c} value={c}>{c}</option>)}
-                </select>
-              </div>
-              <div className="space-y-1"><Label>Semester</Label>
-                <select required className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={pfSem} onChange={(e) => setPfSem(e.target.value)}>
-                  <option value="">Select</option>
-                  {["sem1", "sem2", "sem3", "sem4"].map((c) => <option key={c} value={c}>{c}</option>)}
-                </select>
-              </div>
-            </div>
-            {err && <p className="text-sm text-destructive">{err}</p>}
-            <Button className="w-full" disabled={busy}>{busy ? "Saving..." : "Save & continue"}</Button>
-          </form>
-        ) : (
-          <div className="mt-6 space-y-4">
-            {/* GPS Location Status */}
-            {gps.status === "ready" ? (
-              <div className="rounded-md bg-emerald-500/10 border border-emerald-500/20 px-3 py-2 text-xs text-emerald-600 dark:text-emerald-400 flex items-center justify-between">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <MapPin className="h-3.5 w-3.5" /> GPS Location Verified
-                </span>
-                <span className="font-mono text-[10px] text-muted-foreground">±{gps.accuracy}m</span>
-              </div>
-            ) : gps.status === "requesting" ? (
-              <div className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground flex items-center gap-2 animate-pulse">
-                <MapPin className="h-3.5 w-3.5" /> Acquiring GPS location...
-              </div>
-            ) : (
-              <div className="rounded-md bg-amber-500/10 border border-amber-500/20 p-2.5 text-xs text-amber-700 dark:text-amber-400 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <MapPin className="h-4 w-4 shrink-0" />
-                  <span className="text-[11px]">{gps.error || "Location permission required"}</span>
-                </div>
-                <Button size="sm" variant="outline" type="button" className="h-6 text-[11px] px-2 shrink-0" onClick={() => requestGps()}>
-                  Allow GPS
-                </Button>
-              </div>
-            )}
-
-            {err && <p className="text-sm text-destructive">{err}</p>}
-            <Button size="lg" className="w-full" disabled={busy || !claim || signedIn !== true} onClick={mark}>
-              {busy ? "Marking Present..." : "Mark Present"}
-            </Button>
-            <p className="text-xs text-center text-muted-foreground">Timestamp, GPS & SHA-256 ledger block created automatically.</p>
-          </div>
+        <h1 className="font-display text-2xl font-bold">{info.subject_name}</h1>
+        {info.gps_required && (
+          <p className="mt-1 inline-flex items-center gap-1 text-xs text-muted-foreground">
+            <MapPin className="h-3.5 w-3.5" />
+            Location required (within {info.gps_radius_m} m)
+          </p>
         )}
       </div>
+
+      {receipt ? (
+        <Receipt r={receipt} tz={tz} />
+      ) : !info.is_open ? (
+        <Notice tone="error">This attendance session is closed.</Notice>
+      ) : signedIn === null ? (
+        <Loading />
+      ) : !signedIn ? (
+        <SignIn
+          returnPath={returnPath}
+          onSignedIn={loadContext}
+          claimError={claimError}
+          hasClaim={!!claim}
+        />
+      ) : !ctx ? (
+        <Loading />
+      ) : !ctx.is_student ? (
+        <Notice tone="error">
+          {ctx.is_staff
+            ? "You are signed in with a staff account on this browser. Students must mark attendance from their own phone."
+            : "This login is not linked to an activated student record. Activate your student account first."}
+        </Notice>
+      ) : (
+        <StudentPanel
+          ctx={ctx}
+          gpsRequired={info.gps_required}
+          radius={info.gps_radius_m}
+          claim={claim}
+          claimError={claimError}
+          busy={busy}
+          error={error}
+          onMark={markPresent}
+          onReload={loadContext}
+        />
+      )}
+      {error && (receipt || !ctx?.is_student) && <Notice tone="error">{error}</Notice>}
+    </Shell>
+  );
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  return (
+    <main className="flex min-h-screen justify-center bg-background px-4 py-8">
+      <div className="w-full max-w-md space-y-5">
+        <div className="flex items-center justify-center gap-2">
+          <img src="/nfsu-logo.png" alt="" className="h-8 w-auto" />
+          <span className="font-display font-bold">ScanMark</span>
+        </div>
+        {children}
+      </div>
     </main>
+  );
+}
+
+function Loading() {
+  return (
+    <div className="flex justify-center py-10 text-muted-foreground">
+      <Loader2 className="h-6 w-6 animate-spin" />
+    </div>
+  );
+}
+
+function SignIn({
+  returnPath,
+  onSignedIn,
+  claimError,
+  hasClaim,
+}: {
+  returnPath: string;
+  onSignedIn: () => Promise<void>;
+  claimError: string | null;
+  hasClaim: boolean;
+}) {
+  const [enrollment, setEnrollment] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    deviceHint({ data: { deviceToken: getDeviceToken() } })
+      .then((r) => {
+        if (r.enrollment) setEnrollment((e) => e || r.enrollment!);
+      })
+      .catch(() => {});
+  }, []);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await studentSignIn({ data: { enrollment, password } });
+      if (!r.ok) {
+        setError(r.message);
+        return;
+      }
+      const { error: se } = await supabase.auth.setSession({
+        access_token: r.access_token,
+        refresh_token: r.refresh_token,
+      });
+      if (se) {
+        setError(se.message);
+        return;
+      }
+      await onSignedIn();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-4 rounded-xl border bg-card p-5">
+      {!hasClaim && claimError && <Notice tone="warning">{claimError}</Notice>}
+      <p className="text-sm text-muted-foreground">
+        Sign in with your enrollment number to mark attendance.
+      </p>
+      {error && <Notice tone="error">{error}</Notice>}
+      <div className="space-y-1.5">
+        <Label htmlFor="enr">Enrollment number</Label>
+        <Input
+          id="enr"
+          required
+          autoComplete="username"
+          value={enrollment}
+          onChange={(e) => setEnrollment(e.target.value)}
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="pw">Password</Label>
+        <Input
+          id="pw"
+          type="password"
+          required
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </div>
+      <Button className="w-full" disabled={busy}>
+        {busy ? "Signing in…" : "Sign in"}
+      </Button>
+      <p className="text-center text-sm">
+        <Link
+          to="/activate"
+          search={{ return: returnPath }}
+          className="font-medium text-primary hover:underline"
+        >
+          First time? Activate your account
+        </Link>
+      </p>
+    </form>
+  );
+}
+
+function StudentPanel(props: {
+  ctx: Ctx;
+  gpsRequired: boolean;
+  radius: number | null;
+  claim: StoredClaim | null;
+  claimError: string | null;
+  busy: boolean;
+  error: string | null;
+  onMark: () => void;
+  onReload: () => Promise<void>;
+}) {
+  const { ctx, claim } = props;
+  const st = ctx.student!;
+  const [locationOk, setLocationOk] = useState(false);
+  const ready = !props.gpsRequired || locationOk;
+  return (
+    <div className="space-y-4">
+      <div className="rounded-xl border bg-card p-5">
+        <div className="text-xs text-muted-foreground">Marking attendance for</div>
+        <div className="mt-1 text-lg font-semibold">{st.name}</div>
+        <div className="font-mono text-sm">{st.enrollment_no}</div>
+        <div className="text-sm text-muted-foreground">
+          {[st.course, st.semester && `Semester ${st.semester}`].filter(Boolean).join(" · ") ||
+            "Course details missing"}
+        </div>
+        <DeviceBadge status={ctx.device_status} />
+      </div>
+
+      {ctx.missing_fields && ctx.missing_fields.length > 0 ? (
+        <ProfileForm onDone={props.onReload} />
+      ) : ctx.enrolled === false ? (
+        <JoinSubject onDone={props.onReload} />
+      ) : ctx.device_status !== "approved" ? (
+        <DeviceChange ctx={ctx} onDone={props.onReload} />
+      ) : !claim ? (
+        <Notice tone="warning">
+          {props.claimError ?? "Your scan has expired."} Scan the QR code on the screen again.
+        </Notice>
+      ) : (
+        <div className="space-y-3">
+          {props.gpsRequired && <LocationGate radius={props.radius} onReady={setLocationOk} />}
+          {props.error && <Notice tone="error">{props.error}</Notice>}
+          <Button
+            size="lg"
+            className="h-14 w-full text-base"
+            disabled={props.busy || !ready}
+            onClick={props.onMark}
+          >
+            {props.busy ? (
+              <>
+                <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+                Saving…
+              </>
+            ) : (
+              "Mark Present"
+            )}
+          </Button>
+          <ClaimTimer expiresAt={claim.expiresAt} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Asks for location as soon as the student's details are shown. Mark Present stays disabled
+ * until the browser returns a position; a fresh position is taken again when it is pressed.
+ */
+function LocationGate({
+  radius,
+  onReady,
+}: {
+  radius: number | null;
+  onReady: (ok: boolean) => void;
+}) {
+  const [state, setState] = useState<
+    | { kind: "asking" }
+    | { kind: "ok"; accuracy: number | null }
+    | { kind: "failed"; reason: string; message: string }
+  >({ kind: "asking" });
+
+  const ask = useCallback(async () => {
+    setState({ kind: "asking" });
+    onReady(false);
+    const loc = await getBrowserLocation();
+    if (loc.ok) {
+      setState({ kind: "ok", accuracy: loc.accuracy });
+      onReady(true);
+    } else {
+      setState({ kind: "failed", reason: loc.reason, message: loc.message });
+    }
+  }, [onReady]);
+
+  useEffect(() => {
+    ask();
+  }, [ask]);
+
+  return (
+    <div
+      className={`space-y-2 rounded-xl border p-4 text-sm ${
+        state.kind === "ok"
+          ? "border-primary/40 bg-primary/5"
+          : state.kind === "failed"
+            ? "border-destructive/40 bg-destructive/5"
+            : "bg-card"
+      }`}
+    >
+      <div className="flex items-center gap-2 font-medium">
+        <MapPin className="h-4 w-4" />
+        {state.kind === "ok"
+          ? "Location on"
+          : state.kind === "asking"
+            ? "Turn on your location…"
+            : "Location is required to mark attendance"}
+      </div>
+      {state.kind === "asking" && (
+        <p className="text-muted-foreground">
+          Allow location when your browser asks. You must be inside the classroom
+          {radius ? ` (within ${radius} m of the teacher)` : ""}.
+        </p>
+      )}
+      {state.kind === "ok" && (
+        <p className="text-muted-foreground">
+          {state.accuracy !== null ? `Accuracy about ±${Math.round(state.accuracy)} m. ` : ""}
+          Your distance from the class is checked when you press Mark Present.
+        </p>
+      )}
+      {state.kind === "failed" && (
+        <>
+          <p className="text-destructive">{state.message}</p>
+          {state.reason === "denied" && (
+            <p className="text-muted-foreground">
+              Turn on your phone's Location / GPS, then in the browser tap the lock (or ⓘ) icon next
+              to the address → Permissions → Location → Allow, and tap Try again.
+            </p>
+          )}
+          <Button size="sm" variant="outline" onClick={ask}>
+            Try again
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function ClaimTimer({ expiresAt }: { expiresAt: string }) {
+  const [left, setLeft] = useState(() =>
+    Math.max(0, Math.round((new Date(expiresAt).getTime() - Date.now()) / 1000)),
+  );
+  useEffect(() => {
+    const t = setInterval(
+      () => setLeft(Math.max(0, Math.round((new Date(expiresAt).getTime() - Date.now()) / 1000))),
+      1000,
+    );
+    return () => clearInterval(t);
+  }, [expiresAt]);
+  return (
+    <p className="text-center text-xs text-muted-foreground">
+      {left > 0 ? `Scan valid for about ${left}s` : "Scan expired — scan the QR code again"}
+    </p>
+  );
+}
+
+function DeviceBadge({ status }: { status: Ctx["device_status"] }) {
+  const map = {
+    approved: ["This device is approved", "text-primary"],
+    pending: ["Device change pending approval", "text-amber-600"],
+    pending_other_device: ["A device change from another browser is pending", "text-amber-600"],
+    other_device_approved: ["This device is not your approved device", "text-destructive"],
+    none: ["No approved device", "text-destructive"],
+  } as const;
+  const [label, cls] = map[status ?? "none"];
+  return (
+    <div className={`mt-3 inline-flex items-center gap-1.5 text-sm ${cls}`}>
+      <Smartphone className="h-4 w-4" />
+      {label}
+    </div>
+  );
+}
+
+function DeviceChange({ ctx, onDone }: { ctx: Ctx; onDone: () => Promise<void> }) {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ tone: "error" | "success"; text: string } | null>(null);
+  if (ctx.device_status === "pending") {
+    return (
+      <Notice tone="warning">
+        <b>Device change pending approval.</b> Your faculty or the dean must approve this browser
+        before it can record attendance.
+      </Notice>
+    );
+  }
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    const r = await requestDeviceChange({ data: { deviceToken: getDeviceToken(), reason } });
+    setBusy(false);
+    if (!r.ok) {
+      setMsg({ tone: "error", text: r.message });
+      return;
+    }
+    setMsg({
+      tone: "success",
+      text: "Request sent. Your previous device has been disabled until your faculty or the dean decides.",
+    });
+    await onDone();
+  }
+  return (
+    <form onSubmit={submit} className="space-y-3 rounded-xl border bg-card p-5">
+      <Notice tone="error">
+        This browser is not approved for your account
+        {ctx.device_status === "pending_other_device"
+          ? ", and a request from another browser is already pending"
+          : ""}
+        . Request a device change; your faculty or the dean must approve it. Requesting disables
+        your current device immediately.
+      </Notice>
+      {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
+      {ctx.device_status !== "pending_other_device" && (
+        <>
+          <h3 className="font-semibold">Request Device Change</h3>
+          <Label htmlFor="reason">Reason (3–500 characters)</Label>
+          <Textarea
+            id="reason"
+            required
+            minLength={3}
+            maxLength={500}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="e.g. Switched to new phone / browser"
+          />
+          <Button className="w-full" disabled={busy}>
+            Submit Request for Coordinator Approval
+          </Button>
+        </>
+      )}
+    </form>
+  );
+}
+
+function ProfileForm({ onDone }: { onDone: () => Promise<void> }) {
+  const [course, setCourse] = useState("");
+  const [semester, setSemester] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const r = await completeStudentProfile({ data: { course, semester } });
+    if (!r.ok) {
+      setErr(r.message);
+      return;
+    }
+    await onDone();
+  }
+  return (
+    <form onSubmit={submit} className="space-y-3 rounded-xl border bg-card p-5">
+      <p className="text-sm">Complete your profile once before marking attendance.</p>
+      {err && <Notice tone="error">{err}</Notice>}
+      <div className="space-y-1.5">
+        <Label htmlFor="c">Course / stream</Label>
+        <Input
+          id="c"
+          required
+          maxLength={80}
+          value={course}
+          onChange={(e) => setCourse(e.target.value)}
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="s">Semester</Label>
+        <Input
+          id="s"
+          required
+          maxLength={20}
+          value={semester}
+          onChange={(e) => setSemester(e.target.value)}
+        />
+      </div>
+      <Button className="w-full">Save</Button>
+    </form>
+  );
+}
+
+function Receipt({ r, tz }: { r: CheckInReceipt; tz: string }) {
+  const pct = r.stats.percent;
+  return (
+    <div className="space-y-4 rounded-xl border border-primary/40 bg-card p-5">
+      <div className="flex items-center gap-2 text-primary">
+        <CheckCircle2 className="h-6 w-6" />
+        <span className="text-lg font-semibold">
+          {r.duplicate ? "Already marked present" : "Marked present"}
+        </span>
+      </div>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
+        <dt className="text-muted-foreground">Student</dt>
+        <dd className="font-medium">{r.student_name}</dd>
+        <dt className="text-muted-foreground">Enrollment</dt>
+        <dd className="font-mono">{r.enrollment_no}</dd>
+        <dt className="text-muted-foreground">Subject</dt>
+        <dd>
+          {r.subject_name} ({r.subject_code})
+        </dd>
+        <dt className="text-muted-foreground">Saved at</dt>
+        <dd>
+          {formatInZone(r.marked_at, tz)}{" "}
+          <span className="text-xs text-muted-foreground">({tz})</span>
+        </dd>
+        <dt className="text-muted-foreground">Attendance</dt>
+        <dd>
+          {pct === null
+            ? "N/A (no completed sessions yet)"
+            : `${pct}% of ${r.stats.completed_sessions} completed sessions`}
+          {r.stats.live_sessions > 0 && (
+            <span className="block text-xs text-muted-foreground">
+              Live session in progress (not yet counted)
+            </span>
+          )}
+          {pct !== null && pct < LOW_ATTENDANCE_THRESHOLD && (
+            <span className="block text-xs text-destructive">
+              Below {LOW_ATTENDANCE_THRESHOLD}%
+            </span>
+          )}
+        </dd>
+        <dt className="text-muted-foreground">Location</dt>
+        <dd>{r.location_captured ? "Captured" : "Not captured"}</dd>
+      </dl>
+      <div className="space-y-1 rounded-lg bg-muted/60 p-3 font-mono text-[11px] leading-relaxed break-all">
+        <div>
+          <span className="text-muted-foreground">Ledger block</span> #{r.ledger_index}
+        </div>
+        <div>
+          <span className="text-muted-foreground">Record hash</span> {r.record_hash}
+        </div>
+        <div>
+          <span className="text-muted-foreground">Previous hash</span> {r.prev_hash}
+        </div>
+        <div>
+          <span className="text-muted-foreground">Block hash</span> {r.block_hash}
+        </div>
+      </div>
+      <Button asChild variant="outline" className="w-full">
+        <Link to="/verify" search={{ hash: r.record_hash }}>
+          <ShieldCheck className="mr-2 h-4 w-4" />
+          Verify this proof
+        </Link>
+      </Button>
+    </div>
   );
 }

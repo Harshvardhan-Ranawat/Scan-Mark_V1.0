@@ -1,0 +1,8 @@
+// Cloudflare Workers settings merged into the generated .output/server/wrangler.json at build time.
+// Secrets (SUPABASE_SERVICE_ROLE_KEY, DEAN_SETUP_CODE) are set with `npx wrangler secret put`, never here.
+{
+  "name": "scanmark",
+  // Pinned so a build made late in the evening (IST) is never "in the future" for Cloudflare (UTC).
+  "compatibility_date": "2026-10-21",
+  "compatibility_flags": ["nodejs_compat"]
+}

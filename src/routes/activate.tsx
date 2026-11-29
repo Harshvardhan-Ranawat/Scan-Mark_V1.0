@@ -1,11 +1,8 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState } from "react";
-import { z } from "zod";
+import { pickString } from "@/lib/search";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
+import { CalendarDays, GraduationCap, Hash, KeyRound, Lock, User } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { activateStudent } from "@/lib/activate.functions";
-import { studentEmail } from "@/lib/student";
-import { getDeviceToken } from "@/lib/device";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,135 +13,101 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { KeyRound, User, GraduationCap, Calendar, Hash, Lock } from "lucide-react";
+import { Notice } from "@/components/AppShell";
+import { getDeviceToken } from "@/lib/device";
+import { COURSES, SEMESTERS } from "@/lib/config";
+import { safeReturnPath } from "@/lib/validation";
+import { activateStudent, studentSignIn } from "@/lib/student.functions";
 
 export const Route = createFileRoute("/activate")({
-  validateSearch: z.object({
-    next: z.string().optional(),
-    code: z.string().optional(),
-  }),
+  ssr: false,
   head: () => ({
     meta: [
-      { title: "Student Activation — NFSU Blockchain Attendance" },
-      { name: "description", content: "Activate your NFSU student account with your details and subject activation code." },
-      { property: "og:title", content: "Student Activation — NFSU Blockchain Attendance" },
-      { property: "og:description", content: "One-time student activation for NFSU Blockchain Attendance." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
+      { title: "Activate Account — NFSU Attendance" },
+      {
+        name: "description",
+        content:
+          "Activate your NFSU attendance account with your enrollment number and activation code.",
+      },
     ],
   }),
-  component: Activate,
+  validateSearch: (s: Record<string, unknown>) => pickString(s, "return"),
+  component: ActivatePage,
 });
 
-const COURSE_OPTIONS = ["Msc Cybersecurity", "Msc DFIS", "M.Tech AIds"] as const;
-const SEMESTER_OPTIONS = ["sem1", "sem2", "sem3", "sem4"] as const;
+function FieldLabel({
+  htmlFor,
+  icon: Icon,
+  children,
+}: {
+  htmlFor: string;
+  icon: typeof User;
+  children: React.ReactNode;
+}) {
+  return (
+    <Label htmlFor={htmlFor} className="flex items-center gap-2 text-sm font-medium">
+      <Icon className="h-4 w-4 text-muted-foreground" />
+      {children}
+    </Label>
+  );
+}
 
-function Activate() {
-  const { next, code: urlCode } = Route.useSearch();
-  const nav = useNavigate();
-  const activate = useServerFn(activateStudent);
-  const [fullName, setFullName] = useState("");
-  const [stream, setStream] = useState<string>("");
-  const [semester, setSemester] = useState<string>("");
-  const [enr, setEnr] = useState("");
-  const [code, setCode] = useState(urlCode ? urlCode.toUpperCase() : "");
-  const [pw, setPw] = useState("");
+function ActivatePage() {
+  const search = Route.useSearch();
+  const returnTo = safeReturnPath(search.return, "/student");
+  const [f, setF] = useState({
+    name: "",
+    course: "",
+    semester: "",
+    enrollment: "",
+    code: "",
+    password: "",
+  });
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
-
-  useEffect(() => {
-    if (urlCode) {
-      setCode(urlCode.toUpperCase());
-    }
-  }, [urlCode]);
+  const [error, setError] = useState<string | null>(null);
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setF({ ...f, [k]: e.target.value });
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!stream) {
-      setErr("Please select your stream/course.");
+    setError(null);
+    if (!f.course || !f.semester) {
+      setError("Select your course and semester.");
       return;
     }
-    if (!semester) {
-      setErr("Please select your semester.");
-      return;
-    }
-
     setBusy(true);
-    setErr(null);
     try {
-      const r = await activate({
+      const r = await activateStudent({
         data: {
-          name: fullName,
-          stream,
-          semester,
-          enrollment: enr,
-          code,
-          password: pw,
+          name: f.name,
+          course: f.course,
+          semester: f.semester,
+          enrollment: f.enrollment,
+          code: f.code,
+          password: f.password,
           deviceToken: getDeviceToken(),
-          ua: navigator.userAgent,
         },
       });
       if (!r.ok) {
-        setErr(r.error);
+        setError(r.message);
         return;
       }
-      const { data: signData, error: signInErr } = await supabase.auth.signInWithPassword({
-        email: studentEmail(enr),
-        password: pw,
+      const s = await studentSignIn({ data: { enrollment: f.enrollment, password: f.password } });
+      if (!s.ok) {
+        setError(`Your account is activated, but signing in failed: ${s.message}`);
+        return;
+      }
+      const { error: se } = await supabase.auth.setSession({
+        access_token: s.access_token,
+        refresh_token: s.refresh_token,
       });
-      if (signInErr) {
-        setErr(signInErr.message);
+      if (se) {
+        setError(se.message);
         return;
       }
-
-      try {
-        localStorage.setItem("scanmark_student_profile", JSON.stringify({
-          enrollment_no: enr.toUpperCase().trim(),
-          name: fullName.trim(),
-          course: stream.trim(),
-          semester: semester.trim(),
-          password: pw,
-          email: studentEmail(enr),
-        }));
-      } catch {}
-
-      // If server needed client-side profile linking due to missing service key / RLS
-      if ((r as any).requiresClientLink && signData.user?.id) {
-        const uid = signData.user.id;
-        const stData = (r as any).studentData;
-
-        // Upsert student record as authenticated user
-        const { data: stRec } = await supabase
-          .from("students")
-          .upsert(
-            {
-              enrollment_no: stData.enr,
-              name: stData.name,
-              course: stData.stream,
-              semester: stData.semester,
-              user_id: uid,
-              activated_at: new Date().toISOString(),
-            },
-            { onConflict: "enrollment_no" }
-          )
-          .select("id")
-          .maybeSingle();
-
-        const stId = stRec?.id;
-        if (stId) {
-          await supabase.from("student_subjects").upsert({ student_id: stId, subject_code: stData.subjectCode }, { onConflict: "student_id,subject_code" });
-          await supabase.from("user_roles").upsert({ user_id: uid, role: "student" }, { onConflict: "user_id,role" });
-        }
-      }
-
-      if (next && next.startsWith("/")) {
-        window.location.assign(next);
-        return;
-      }
-      setDone(true);
-    } catch (e: any) {
-      setErr(e?.message || "Something went wrong. Check your details and try again.");
+      window.location.assign(returnTo);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Activation failed. Please try again.");
     } finally {
       setBusy(false);
     }
@@ -152,145 +115,150 @@ function Activate() {
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-4 py-8">
-      <div className="w-full max-w-md rounded-xl border bg-card p-8 shadow-sm">
+      <form
+        onSubmit={submit}
+        className="w-full max-w-md space-y-5 rounded-2xl border bg-card p-6 shadow-sm sm:p-8"
+      >
         <div className="flex items-center justify-between">
-          <Link to="/" className="flex items-center gap-2 group">
-            <img src="/nfsu-logo.png" alt="NFSU Logo" className="h-8 w-auto object-contain" />
-            <span className="font-display text-base font-bold text-foreground">NFSU</span>
+          <Link to="/" className="flex items-center gap-2">
+            <img src="/nfsu-logo.png" alt="NFSU" className="h-9 w-auto" />
+            <span className="font-display text-lg font-bold">NFSU</span>
           </Link>
           <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
             Student Activation
           </span>
         </div>
 
-        {done ? (
-          <div className="mt-6 text-center">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary font-bold text-xl">
-              ✓
-            </div>
-            <h1 className="mt-4 text-2xl font-semibold">Account Activated!</h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Your account for <strong className="text-foreground">{fullName}</strong> ({enr}) has been activated on this device.
-            </p>
-            <Button className="mt-6 w-full" onClick={() => nav({ to: "/" })}>
-              Proceed to Check-in
-            </Button>
+        <div>
+          <h1 className="font-display text-2xl font-bold">Activate Account</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Enter your details and the Activation Code provided by your teacher. Do this on your own
+            phone — this browser becomes your approved device for attendance.
+          </p>
+        </div>
+
+        {error && <Notice tone="error">{error}</Notice>}
+
+        <div className="space-y-1.5">
+          <FieldLabel htmlFor="name" icon={User}>
+            Full Name
+          </FieldLabel>
+          <Input
+            id="name"
+            required
+            minLength={2}
+            maxLength={100}
+            autoComplete="name"
+            placeholder="e.g. Rahul Sharma"
+            value={f.name}
+            onChange={set("name")}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <FieldLabel htmlFor="course" icon={GraduationCap}>
+              Course / Stream
+            </FieldLabel>
+            <Select value={f.course} onValueChange={(v) => setF({ ...f, course: v })}>
+              <SelectTrigger id="course" className="w-full">
+                <SelectValue placeholder="Select Course" />
+              </SelectTrigger>
+              <SelectContent>
+                {COURSES.map((c) => (
+                  <SelectItem key={c} value={c}>
+                    {c}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
-        ) : (
-          <form onSubmit={submit} className="mt-6 space-y-4">
-            <div>
-              <h1 className="text-2xl font-semibold">Activate Account</h1>
-              <p className="text-sm text-muted-foreground">
-                Enter your details and the Activation Code provided by your teacher or scanned via QR code.
-              </p>
-            </div>
+          <div className="space-y-1.5">
+            <FieldLabel htmlFor="semester" icon={CalendarDays}>
+              Semester
+            </FieldLabel>
+            <Select value={f.semester} onValueChange={(v) => setF({ ...f, semester: v })}>
+              <SelectTrigger id="semester" className="w-full">
+                <SelectValue placeholder="Select Sem" />
+              </SelectTrigger>
+              <SelectContent>
+                {SEMESTERS.map((s) => (
+                  <SelectItem key={s} value={s}>
+                    Semester {s}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
 
-            <div className="space-y-2">
-              <Label className="flex items-center gap-1.5">
-                <User className="h-4 w-4 text-muted-foreground" /> Full Name
-              </Label>
-              <Input
-                required
-                placeholder="e.g. Rahul Sharma"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-              />
-            </div>
+        <div className="space-y-1.5">
+          <FieldLabel htmlFor="enrollment" icon={Hash}>
+            Enrollment Number
+          </FieldLabel>
+          <Input
+            id="enrollment"
+            required
+            maxLength={40}
+            autoComplete="username"
+            autoCapitalize="characters"
+            placeholder="e.g. 2026CS001"
+            value={f.enrollment}
+            onChange={set("enrollment")}
+          />
+        </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
-                <Label className="flex items-center gap-1.5">
-                  <GraduationCap className="h-4 w-4 text-muted-foreground" /> Course / Stream
-                </Label>
-                <Select value={stream} onValueChange={setStream}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Select Course" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {COURSE_OPTIONS.map((c) => (
-                      <SelectItem key={c} value={c}>
-                        {c}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+        <div className="space-y-1.5">
+          <FieldLabel htmlFor="code" icon={KeyRound}>
+            Teacher Activation Code
+          </FieldLabel>
+          <Input
+            id="code"
+            required
+            maxLength={20}
+            autoCapitalize="characters"
+            autoComplete="one-time-code"
+            placeholder="E.G. K7MPQ-2XHRT"
+            className="font-mono uppercase tracking-wider"
+            value={f.code}
+            onChange={set("code")}
+          />
+          <p className="text-xs text-muted-foreground">
+            Enter the personal activation code your teacher gave you.
+          </p>
+        </div>
 
-              <div className="space-y-2">
-                <Label className="flex items-center gap-1.5">
-                  <Calendar className="h-4 w-4 text-muted-foreground" /> Semester
-                </Label>
-                <Select value={semester} onValueChange={setSemester}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder="Select Sem" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {SEMESTER_OPTIONS.map((s) => (
-                      <SelectItem key={s} value={s}>
-                        {s}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
+        <div className="space-y-1.5">
+          <FieldLabel htmlFor="password" icon={Lock}>
+            Choose Password
+          </FieldLabel>
+          <Input
+            id="password"
+            type="password"
+            required
+            minLength={8}
+            maxLength={72}
+            autoComplete="new-password"
+            placeholder="At least 8 characters"
+            value={f.password}
+            onChange={set("password")}
+          />
+        </div>
 
-            <div className="space-y-2">
-              <Label className="flex items-center gap-1.5">
-                <Hash className="h-4 w-4 text-muted-foreground" /> Enrollment Number
-              </Label>
-              <Input
-                required
-                placeholder="e.g. 0101CS211001"
-                maxLength={40}
-                value={enr}
-                onChange={(e) => setEnr(e.target.value)}
-              />
-            </div>
+        <Button className="h-11 w-full text-base" disabled={busy}>
+          {busy ? "Activating…" : "Activate Account"}
+        </Button>
 
-            <div className="space-y-2">
-              <Label className="flex items-center gap-1.5">
-                <KeyRound className="h-4 w-4 text-muted-foreground" /> Teacher Activation Code
-              </Label>
-              <Input
-                required
-                placeholder="e.g. CS101-5TH"
-                maxLength={30}
-                value={code}
-                onChange={(e) => setCode(e.target.value.toUpperCase())}
-                className="font-mono uppercase tracking-wider font-semibold text-primary"
-              />
-              <p className="text-xs text-muted-foreground">Scan the teacher's activation QR code or enter code manually.</p>
-            </div>
-
-            <div className="space-y-2">
-              <Label className="flex items-center gap-1.5">
-                <Lock className="h-4 w-4 text-muted-foreground" /> Choose Password
-              </Label>
-              <Input
-                type="password"
-                required
-                minLength={8}
-                placeholder="At least 8 characters"
-                value={pw}
-                onChange={(e) => setPw(e.target.value)}
-              />
-            </div>
-
-            {err && <p className="text-sm font-medium text-destructive">{err}</p>}
-
-            <Button className="w-full" disabled={busy}>
-              {busy ? "Activating..." : "Activate Account"}
-            </Button>
-            {next && next.startsWith("/checkin") && (
-              <p className="text-center text-xs text-muted-foreground">
-                Already registered?{" "}
-                <a href={`${next}${next.includes("?") ? "&" : "?"}login=1`} className="font-semibold text-primary underline">Sign in instead</a>
-              </p>
-            )}
-          </form>
-        )}
-      </div>
+        <p className="text-center text-sm">
+          <Link
+            to="/login"
+            search={search.return ? { redirect: search.return, as: "student" } : { as: "student" }}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            Already activated? Sign in
+          </Link>
+        </p>
+      </form>
     </main>
   );
 }

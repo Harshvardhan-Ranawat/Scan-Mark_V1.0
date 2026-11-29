@@ -79,13 +79,14 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "NFSU — Blockchain-Based Attendance System" },
-      { name: "description", content: "National Forensic Sciences University — SHA-256 Hash-Chained Blockchain Attendance System." },
-      { name: "author", content: "NFSU" },
-      { property: "og:title", content: "NFSU — Blockchain-Based Attendance System" },
-      { property: "og:description", content: "National Forensic Sciences University — Smart QR & Blockchain Ledger Attendance." },
+      { title: "ScanMark — Secure QR Attendance" },
+      {
+        name: "description",
+        content:
+          "ScanMark: rotating-QR classroom attendance with device binding and a SHA-256 hash-chained audit ledger.",
+      },
+      { property: "og:title", content: "ScanMark — Secure QR Attendance" },
       { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary_large_image" },
     ],
     links: [
       {
@@ -93,7 +94,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         href: appCss,
       },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=DM+Sans:wght@400;500;600&display=swap" },
+      {
+        rel: "stylesheet",
+        href: "https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=DM+Sans:wght@400;500;600&display=swap",
+      },
       { rel: "icon", href: "/favicon.png", type: "image/png" },
       { rel: "shortcut icon", href: "/favicon.ico" },
       { rel: "apple-touch-icon", href: "/nfsu-logo.png" },
