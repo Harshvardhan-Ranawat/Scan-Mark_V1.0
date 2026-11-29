@@ -478,6 +478,7 @@ function NewSubject({
         <Input
           id="sn"
           required
+          autoComplete="off"
           maxLength={120}
           value={f.name}
           onChange={(e) => setF({ ...f, name: e.target.value })}
@@ -488,6 +489,7 @@ function NewSubject({
         <Input
           id="sc"
           required
+          autoComplete="off"
           maxLength={30}
           pattern="[A-Za-z0-9][A-Za-z0-9._/\-]*"
           value={f.code}

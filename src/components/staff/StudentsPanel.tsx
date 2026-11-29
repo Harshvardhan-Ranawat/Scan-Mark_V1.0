@@ -196,7 +196,7 @@ function RosterTable({ canRegister }: { canRegister: boolean }) {
         await supabase
           .from("students")
           .select(
-            "id, enrollment_no, name, course, semester, activated_at, student_subjects(subjects(code))",
+            "id, enrollment_no, name, course, semester, activated_at, student_subjects(subjects(name, code))",
           )
           .order("enrollment_no")
           .limit(5000),
@@ -341,10 +341,15 @@ function RosterTable({ canRegister }: { canRegister: boolean }) {
                 <td>{s.course}</td>
                 <td>{s.semester}</td>
                 <td className="text-xs">
-                  {(s.student_subjects as { subjects: { code: string } | null }[])
-                    .map((x) => x.subjects?.code)
-                    .filter(Boolean)
-                    .join(", ")}
+                  {(s.student_subjects as { subjects: { name: string; code: string } | null }[])
+                    .map((x) => x.subjects)
+                    .filter((sub): sub is { name: string; code: string } => !!sub)
+                    .map((sub, i) => (
+                      <span key={`${sub.code}-${i}`} title={sub.code}>
+                        {i > 0 ? ", " : ""}
+                        {sub.name}
+                      </span>
+                    ))}
                 </td>
                 <td>
                   {s.activated_at ? (
