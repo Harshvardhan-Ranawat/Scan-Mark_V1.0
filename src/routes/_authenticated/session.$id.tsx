@@ -38,6 +38,8 @@ function SessionPage() {
   const qc = useQueryClient();
   const tz = settings.data?.institution_timezone ?? "Asia/Kolkata";
 
+  const [presentSort, setPresentSort] = useState<"recent" | "enrollment">("recent");
+
   const session = useQuery({
     queryKey: ["session", id],
     queryFn: async () =>
@@ -45,7 +47,7 @@ function SessionPage() {
         await supabase
           .from("sessions")
           .select(
-            "id, status, started_at, expires_at, finalized_at, finalized_reason, gps_required, gps_radius_m, teacher_id, subject_id, subjects(name, code), classrooms(name)",
+            "id, status, started_at, expires_at, finalized_at, finalized_reason, gps_required, gps_radius_m, teacher_id, subject_id, subjects(name, code, course, semester), classrooms(name)",
           )
           .eq("id", id)
           .maybeSingle(),
@@ -101,7 +103,17 @@ function SessionPage() {
   const s = session.data;
   const roles = me.data?.roles ?? [];
   const isOwner = !!s && s.teacher_id === me.data?.userId;
-  const sub = s?.subjects as { name: string; code: string } | null | undefined;
+  const sub = s?.subjects as
+    { name: string; code: string; course: string; semester: string } | null | undefined;
+  const sortedPresent =
+    presentSort === "enrollment"
+      ? [...(present.data ?? [])].sort((a, b) =>
+          (a.enrollment_no ?? "").localeCompare(b.enrollment_no ?? "", undefined, {
+            numeric: true,
+            sensitivity: "base",
+          }),
+        )
+      : (present.data ?? []);
 
   async function act(action: "end" | "approve") {
     const r = await sessionAction({ data: { sessionId: id, action } });
@@ -166,7 +178,9 @@ function SessionPage() {
               <StatusBadge status={s.status} />
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              {sub?.code} · started {formatInZone(s.started_at, tz)} ·{" "}
+              {sub?.code}
+              {sub?.course ? ` · ${sub.course} (Sem ${sub.semester})` : ""} · started{" "}
+              {formatInZone(s.started_at, tz)} ·{" "}
               {s.status === "open"
                 ? `ends ${formatInZone(s.expires_at, tz)}`
                 : `closed ${s.finalized_at ? formatInZone(s.finalized_at, tz) : ""}${s.finalized_reason === "expired" ? " (time expired)" : ""}`}{" "}
@@ -207,9 +221,22 @@ function SessionPage() {
                 </span>
               </span>
             }
+            actions={
+              (present.data?.length ?? 0) > 1 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setPresentSort((m) => (m === "recent" ? "enrollment" : "recent"))}
+                >
+                  Sort: {presentSort === "recent" ? "Latest" : "Enrollment"}
+                </Button>
+              )
+            }
           >
             <ul className="max-h-[420px] divide-y overflow-y-auto">
-              {present.data?.map((r) => (
+              {sortedPresent.map((r) => (
                 <li key={r.id} className="py-2">
                   <div className="flex justify-between gap-2 text-sm">
                     <span className="font-medium">{r.student_name}</span>

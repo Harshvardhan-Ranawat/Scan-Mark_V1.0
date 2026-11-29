@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, KeyRound, Play, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -113,6 +113,8 @@ function FacultyDashboard() {
       .then(() => qc.invalidateQueries({ queryKey: ["session-summaries"] }));
   }, [qc]);
 
+  const [courseFilter, setCourseFilter] = useState<string>("all");
+
   const subjects = useQuery({
     queryKey: ["my-subjects", uid],
     enabled: !!uid,
@@ -122,6 +124,9 @@ function FacultyDashboard() {
           .from("subjects")
           .select("id, name, code, course, semester")
           .eq("teacher_id", uid!)
+          .order("course")
+          .order("semester")
+          .order("name")
           .order("code"),
       ) as Subject[],
   });
@@ -140,7 +145,53 @@ function FacultyDashboard() {
   );
 
   const tz = settings.data?.institution_timezone ?? "Asia/Kolkata";
-  const mine = (sessions.data ?? []).filter((s) => s.teacher_id === uid);
+  const allSubjects = useMemo(() => {
+    const cmp = (a: string, b: string) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+    return [...(subjects.data ?? [])].sort(
+      (a, b) =>
+        cmp(a.course, b.course) ||
+        cmp(a.semester, b.semester) ||
+        cmp(a.name, b.name) ||
+        cmp(a.code, b.code),
+    );
+  }, [subjects.data]);
+  const courseOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const sub of allSubjects) counts.set(sub.course, (counts.get(sub.course) ?? 0) + 1);
+    const ordered: { name: string; count: number }[] = [];
+    for (const p of PROGRAMMES) {
+      const count = counts.get(p.name);
+      if (count) {
+        ordered.push({ name: p.name, count });
+        counts.delete(p.name);
+      }
+    }
+    for (const [name, count] of [...counts.entries()].sort((a, b) =>
+      a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: "base" }),
+    )) {
+      ordered.push({ name, count });
+    }
+    return ordered;
+  }, [allSubjects]);
+  const effectiveCourseFilter =
+    courseFilter === "all" || courseOptions.some((c) => c.name === courseFilter)
+      ? courseFilter
+      : "all";
+  const visibleSubjects = useMemo(
+    () =>
+      effectiveCourseFilter === "all"
+        ? allSubjects
+        : allSubjects.filter((s) => s.course === effectiveCourseFilter),
+    [allSubjects, effectiveCourseFilter],
+  );
+  const subjectById = useMemo(() => new Map(allSubjects.map((s) => [s.id, s])), [allSubjects]);
+  const mine = (sessions.data ?? []).filter(
+    (s) =>
+      s.teacher_id === uid &&
+      (effectiveCourseFilter === "all" ||
+        subjectById.get(s.subject_id)?.course === effectiveCourseFilter),
+  );
 
   return (
     <div className="space-y-6">
@@ -151,10 +202,33 @@ function FacultyDashboard() {
           programme coordinator or dean.
         </Notice>
       )}
+      {courseOptions.length > 1 && (
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by course">
+          <Button
+            type="button"
+            size="sm"
+            variant={effectiveCourseFilter === "all" ? "default" : "outline"}
+            onClick={() => setCourseFilter("all")}
+          >
+            All courses ({allSubjects.length})
+          </Button>
+          {courseOptions.map((c) => (
+            <Button
+              key={c.name}
+              type="button"
+              size="sm"
+              variant={effectiveCourseFilter === c.name ? "default" : "outline"}
+              onClick={() => setCourseFilter(c.name)}
+            >
+              {c.name} ({c.count})
+            </Button>
+          ))}
+        </div>
+      )}
       <div className="grid gap-6 lg:grid-cols-2">
         <Card title="My subjects">
           <ul className="divide-y">
-            {subjects.data?.map((s) => (
+            {visibleSubjects.map((s) => (
               <SubjectRow
                 key={s.id}
                 s={s}
@@ -164,7 +238,7 @@ function FacultyDashboard() {
                 openSessionId={mine.find((m) => m.subject_id === s.id && m.status === "open")?.id}
               />
             ))}
-            {subjects.data?.length === 0 && (
+            {visibleSubjects.length === 0 && (
               <li className="py-4 text-sm text-muted-foreground">
                 Create your first subject below.
               </li>
@@ -177,29 +251,35 @@ function FacultyDashboard() {
         </Card>
         <Card title="Recent sessions">
           <ul className="divide-y text-sm">
-            {mine.slice(0, 30).map((s) => (
-              <li key={s.id} className="flex items-center justify-between gap-2 py-2.5">
-                <div>
-                  <Link
-                    to="/session/$id"
-                    params={{ id: s.id }}
-                    className="font-medium hover:underline"
-                  >
-                    {s.subject_name}{" "}
-                    <span className="text-muted-foreground">({s.subject_code})</span>
-                  </Link>
-                  <div className="text-xs text-muted-foreground">
-                    {formatInZone(s.started_at, tz)}
+            {mine.slice(0, 30).map((s) => {
+              const subMeta = subjectById.get(s.subject_id);
+              return (
+                <li key={s.id} className="flex items-center justify-between gap-2 py-2.5">
+                  <div>
+                    <Link
+                      to="/session/$id"
+                      params={{ id: s.id }}
+                      className="font-medium hover:underline"
+                    >
+                      {s.subject_name}{" "}
+                      <span className="text-muted-foreground">
+                        ({s.subject_code}
+                        {subMeta ? ` · ${subMeta.course}` : ""})
+                      </span>
+                    </Link>
+                    <div className="text-xs text-muted-foreground">
+                      {formatInZone(s.started_at, tz)}
+                    </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="tabular-nums">
-                    {s.present_count}/{s.roster_count}
-                  </span>
-                  <StatusBadge status={s.status} />
-                </div>
-              </li>
-            ))}
+                  <div className="flex items-center gap-3">
+                    <span className="tabular-nums">
+                      {s.present_count}/{s.roster_count}
+                    </span>
+                    <StatusBadge status={s.status} />
+                  </div>
+                </li>
+              );
+            })}
             {mine.length === 0 && <li className="py-4 text-muted-foreground">No sessions yet.</li>}
           </ul>
         </Card>
