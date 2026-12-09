@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildCsv, buildXlsx, csvEscape, parseCsv, type ExportRow } from "@/lib/export";
+import { buildCsv, buildXlsx, csvEscape, parseCsv, unguard, type ExportRow } from "@/lib/export";
 import { compareExport } from "@/lib/export-verify";
 
 const rows: ExportRow[] = [
@@ -59,13 +59,22 @@ describe("CSV export", () => {
   it("keeps enrollment as exact text and coordinates at 4 decimals; blank when not captured", () => {
     const [, r1, r2] = parseCsv(buildCsv(rows));
     expect(r1![2]).toBe("0021FS001");
-    expect(r2![2]).toBe("00000012345678901234");
+    expect(r2![2]).toBe('="00000012345678901234"');
+    expect(unguard(r2![2]!)).toBe("00000012345678901234");
     expect(r1!.slice(7, 10)).toEqual([
       "23.0230",
       "72.5714",
       "https://www.google.com/maps?q=23.0230,72.5714",
     ]);
     expect(r2!.slice(7, 10)).toEqual(["", "", ""]);
+  });
+
+  it("wraps 12-digit numeric enrollment numbers for Excel while keeping verification intact", () => {
+    const twelveDigit: ExportRow = { ...rows[0]!, enrollment_no: "250447003027" };
+    const csv = buildCsv([twelveDigit], "Asia/Kolkata");
+    const [, r1] = parseCsv(csv);
+    expect(r1![2]).toBe('="250447003027"');
+    expect(compareExport(csv, [twelveDigit], "Asia/Kolkata").matched).toBe(1);
   });
 
   it("neutralises formula injection and escapes quotes/commas", () => {
@@ -88,6 +97,18 @@ describe("XLSX export", () => {
     const sheet = execFileSync("python3", ["-I", "-c", py, file]).toString();
     expect(sheet).toContain(
       '<c r="C3" t="inlineStr" s="1"><is><t xml:space="preserve">00000012345678901234</t></is></c>',
+    );
+    expect(sheet).toContain(
+      '<c r="H1" t="inlineStr" s="1"><is><t xml:space="preserve">Latitude</t></is></c>',
+    );
+    expect(sheet).toContain(
+      '<c r="I1" t="inlineStr" s="1"><is><t xml:space="preserve">Longitude</t></is></c>',
+    );
+    expect(sheet).toContain(
+      '<c r="H2" t="inlineStr" s="1"><is><t xml:space="preserve">23.0230</t></is></c>',
+    );
+    expect(sheet).toContain(
+      '<c r="I2" t="inlineStr" s="1"><is><t xml:space="preserve">72.5714</t></is></c>',
     );
     expect(sheet).toContain('<c r="A2"><v>1</v></c>');
     expect(sheet).not.toContain("<f>");

@@ -3,6 +3,7 @@ import { DEFAULT_TIMEZONE } from "./config";
 export type ExportRow = {
   student_name: string;
   enrollment_no: string;
+  student_course?: string | null;
   subject_name: string;
   subject_code: string;
   marked_at: string;
@@ -87,9 +88,23 @@ export function guardFormula(v: string): string {
   return /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
 }
 
+function quoteCsvCell(v: string): string {
+  return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+}
+
 export function csvEscape(v: string): string {
-  const g = guardFormula(v);
-  return /[",\r\n]/.test(g) ? `"${g.replace(/"/g, '""')}"` : g;
+  return quoteCsvCell(guardFormula(v));
+}
+
+/**
+ * Formats numeric enrollment IDs (10+ digits or leading-zero digits) as ="..." so Excel,
+ * LibreOffice Calc, and Google Sheets display the exact digits instead of 2.50E+11.
+ */
+function csvCell(v: string, colIndex: number): string {
+  if (colIndex === 2 && /^(?:0\d+|\d{10,})$/.test(v)) {
+    return quoteCsvCell(`="${v}"`);
+  }
+  return csvEscape(v);
 }
 
 /** Column headers; the time column names the institution time zone it is expressed in. */
@@ -100,8 +115,11 @@ export function headerRow(timeZone = DEFAULT_TIMEZONE): string[] {
 }
 
 export function buildCsv(rows: ExportRow[], timeZone = DEFAULT_TIMEZONE): string {
-  const lines = [headerRow(timeZone), ...exportTable(rows, timeZone)];
-  return "\uFEFF" + lines.map((l) => l.map(csvEscape).join(",")).join("\r\n") + "\r\n";
+  const header = headerRow(timeZone).map(csvEscape).join(",");
+  const body = exportTable(rows, timeZone).map((row) =>
+    row.map((cell, ci) => csvCell(cell, ci)).join(","),
+  );
+  return "\uFEFF" + [header, ...body].join("\r\n") + "\r\n";
 }
 
 // ---------------------------------------------------------------------------
@@ -278,7 +296,9 @@ export function parseCsv(text: string): string[][] {
   return rows;
 }
 
-/** Undo guardFormula for comparison. */
+/** Undo guardFormula (and Excel text-formula wrapper on numeric enrollments) for comparison. */
 export function unguard(v: string): string {
+  const numericFormula = /^="(\d+)"$/.exec(v);
+  if (numericFormula) return numericFormula[1]!;
   return /^'[=+\-@\t\r]/.test(v) ? v.slice(1) : v;
 }

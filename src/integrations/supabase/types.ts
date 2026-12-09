@@ -706,6 +706,7 @@ export type Database = {
         Row: {
           code: string
           course: string
+          courses: string[]
           created_at: string
           id: string
           name: string
@@ -715,6 +716,7 @@ export type Database = {
         Insert: {
           code: string
           course: string
+          courses?: string[]
           created_at?: string
           id?: string
           name: string
@@ -724,6 +726,7 @@ export type Database = {
         Update: {
           code?: string
           course?: string
+          courses?: string[]
           created_at?: string
           id?: string
           name?: string
@@ -1028,6 +1031,7 @@ export type Database = {
             student_id: string
             enrollment_no: string
             name: string
+            course: string
           }[]
       }
       session_export: {
@@ -1036,6 +1040,7 @@ export type Database = {
             attendance_id: string
             student_name: string
             enrollment_no: string
+            student_course: string
             subject_name: string
             subject_code: string
             marked_at: string
@@ -1047,6 +1052,21 @@ export type Database = {
             prev_hash: string
             block_no: number
             ledger_index: number
+          }[]
+      }
+      session_present: {
+        Args: { _session_id: string }
+        Returns: {
+            id: string
+            student_id: string
+            student_name: string
+            enrollment_no: string
+            student_course: string
+            marked_at: string
+            ledger_index: number
+            record_hash: string
+            gps_lat: number
+            gps_lng: number
           }[]
       }
       session_summaries: {

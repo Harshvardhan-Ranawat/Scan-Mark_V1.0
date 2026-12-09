@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { ArrowLeft, Copy, Flag, MapPin, Square } from "lucide-react";
 import { toast } from "sonner";
@@ -12,13 +12,20 @@ import { Button } from "@/components/ui/button";
 import { useMe, unwrap } from "@/lib/auth";
 import { useSettings } from "@/lib/settings";
 import { formatInZone } from "@/lib/export";
-import { MAX_CENTRE_ACCURACY_M, publicAppOrigin, QR_PERIOD_SECONDS } from "@/lib/config";
+import {
+  MAX_CENTRE_ACCURACY_M,
+  PROGRAMMES,
+  publicAppOrigin,
+  QR_PERIOD_SECONDS,
+} from "@/lib/config";
+import { pickString } from "@/lib/search";
 import { useRealtimeInvalidate } from "@/hooks/use-realtime";
 import { sessionAction, updateSessionLocationFn } from "@/lib/staff.functions";
 import { getBrowserLocation } from "@/lib/geo";
 import { lanOrigin } from "@/lib/dev.functions";
 
 export const Route = createFileRoute("/_authenticated/session/$id")({
+  validateSearch: (s: Record<string, unknown>) => pickString(s, "course"),
   head: () => ({
     meta: [
       { title: "Live Session — ScanMark" },
@@ -33,12 +40,18 @@ export const Route = createFileRoute("/_authenticated/session/$id")({
 
 function SessionPage() {
   const { id } = Route.useParams();
+  const search = Route.useSearch();
   const me = useMe();
   const settings = useSettings();
   const qc = useQueryClient();
   const tz = settings.data?.institution_timezone ?? "Asia/Kolkata";
 
   const [presentSort, setPresentSort] = useState<"recent" | "enrollment">("recent");
+  const [courseFilter, setCourseFilter] = useState<string>(search.course ?? "all");
+
+  useEffect(() => {
+    setCourseFilter(search.course ?? "all");
+  }, [search.course]);
 
   const session = useQuery({
     queryKey: ["session", id],
@@ -47,7 +60,7 @@ function SessionPage() {
         await supabase
           .from("sessions")
           .select(
-            "id, status, started_at, expires_at, finalized_at, finalized_reason, gps_required, gps_radius_m, teacher_id, subject_id, subjects(name, code, course, semester), classrooms(name)",
+            "id, status, started_at, expires_at, finalized_at, finalized_reason, gps_required, gps_radius_m, teacher_id, subject_id, subjects(name, code, course, courses, semester), classrooms(name)",
           )
           .eq("id", id)
           .maybeSingle(),
@@ -55,16 +68,7 @@ function SessionPage() {
   });
   const present = useQuery({
     queryKey: ["session-present", id],
-    queryFn: async () =>
-      unwrap(
-        await supabase
-          .from("effective_attendance")
-          .select(
-            "id, student_id, student_name, enrollment_no, marked_at, ledger_index, record_hash, gps_lat, gps_lng",
-          )
-          .eq("session_id", id)
-          .order("marked_at", { ascending: false }),
-      ),
+    queryFn: async () => unwrap(await supabase.rpc("session_present", { _session_id: id })),
   });
   const absent = useQuery({
     queryKey: ["session-absent", id],
@@ -104,16 +108,55 @@ function SessionPage() {
   const roles = me.data?.roles ?? [];
   const isOwner = !!s && s.teacher_id === me.data?.userId;
   const sub = s?.subjects as
-    { name: string; code: string; course: string; semester: string } | null | undefined;
-  const sortedPresent =
-    presentSort === "enrollment"
-      ? [...(present.data ?? [])].sort((a, b) =>
-          (a.enrollment_no ?? "").localeCompare(b.enrollment_no ?? "", undefined, {
-            numeric: true,
-            sensitivity: "base",
-          }),
-        )
-      : (present.data ?? []);
+    | { name: string; code: string; course: string; courses?: string[]; semester: string }
+    | null
+    | undefined;
+
+  const courseOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of sub?.courses?.length ? sub.courses : sub?.course ? [sub.course] : []) {
+      if (c) set.add(c);
+    }
+    for (const p of present.data ?? []) {
+      if (p.student_course) set.add(p.student_course);
+    }
+    for (const a of absent.data ?? []) {
+      if (a.course) set.add(a.course);
+    }
+    const ordered: string[] = [];
+    for (const p of PROGRAMMES) {
+      if (set.has(p.name)) {
+        ordered.push(p.name);
+        set.delete(p.name);
+      }
+    }
+    return [...ordered, ...[...set].sort((a, b) => a.localeCompare(b))];
+  }, [sub?.courses, sub?.course, present.data, absent.data]);
+
+  const effectiveCourseFilter =
+    courseFilter === "all" || courseOptions.includes(courseFilter) ? courseFilter : "all";
+
+  const filteredPresent = useMemo(() => {
+    const base =
+      effectiveCourseFilter === "all"
+        ? (present.data ?? [])
+        : (present.data ?? []).filter((r) => r.student_course === effectiveCourseFilter);
+    if (presentSort !== "enrollment") return base;
+    return [...base].sort((a, b) =>
+      (a.enrollment_no ?? "").localeCompare(b.enrollment_no ?? "", undefined, {
+        numeric: true,
+        sensitivity: "base",
+      }),
+    );
+  }, [present.data, effectiveCourseFilter, presentSort]);
+
+  const filteredAbsent = useMemo(
+    () =>
+      effectiveCourseFilter === "all"
+        ? (absent.data ?? [])
+        : (absent.data ?? []).filter((a) => a.course === effectiveCourseFilter),
+    [absent.data, effectiveCourseFilter],
+  );
 
   async function act(action: "end" | "approve") {
     const r = await sessionAction({ data: { sessionId: id, action } });
@@ -156,6 +199,7 @@ function SessionPage() {
           <ExportButtons
             sessionId={id}
             baseName={`${sub?.code ?? "session"}-${s.started_at.slice(0, 10)}`}
+            courses={courseOptions}
           />
           {s.status === "open" && isOwner && (
             <Button variant="destructive" size="sm" onClick={() => act("end")}>
@@ -212,17 +256,43 @@ function SessionPage() {
           </div>
         </Card>
         <div className="space-y-6">
+          {courseOptions.length > 1 && (
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by course">
+              <Button
+                type="button"
+                size="sm"
+                variant={effectiveCourseFilter === "all" ? "default" : "outline"}
+                onClick={() => setCourseFilter("all")}
+              >
+                All ({present.data?.length ?? 0})
+              </Button>
+              {courseOptions.map((c) => {
+                const count = (present.data ?? []).filter((r) => r.student_course === c).length;
+                return (
+                  <Button
+                    key={c}
+                    type="button"
+                    size="sm"
+                    variant={effectiveCourseFilter === c ? "default" : "outline"}
+                    onClick={() => setCourseFilter(c)}
+                  >
+                    {c} ({count})
+                  </Button>
+                );
+              })}
+            </div>
+          )}
           <Card
             title={
               <span>
                 Present{" "}
                 <span className="ml-2 font-display text-2xl text-primary">
-                  {present.data?.length ?? 0}
+                  {filteredPresent.length}
                 </span>
               </span>
             }
             actions={
-              (present.data?.length ?? 0) > 1 && (
+              filteredPresent.length > 1 && (
                 <Button
                   type="button"
                   size="sm"
@@ -236,24 +306,35 @@ function SessionPage() {
             }
           >
             <ul className="max-h-[420px] divide-y overflow-y-auto">
-              {sortedPresent.map((r) => (
+              {filteredPresent.map((r) => (
                 <li key={r.id} className="py-2">
                   <div className="flex justify-between gap-2 text-sm">
-                    <span className="font-medium">{r.student_name}</span>
+                    <span className="font-medium">
+                      {r.student_name}
+                      {effectiveCourseFilter === "all" &&
+                        courseOptions.length > 1 &&
+                        r.student_course && (
+                          <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                            · {r.student_course}
+                          </span>
+                        )}
+                    </span>
                     <span className="text-xs text-muted-foreground">
                       {formatInZone(r.marked_at!, tz).slice(11)}
                     </span>
                   </div>
-                  <div className="flex justify-between text-xs text-muted-foreground">
+                  <div className="flex flex-wrap justify-between gap-x-2 text-xs text-muted-foreground">
                     <span className="font-mono">{r.enrollment_no}</span>
                     <span className="font-mono">
                       #{r.ledger_index} · {r.record_hash?.slice(0, 10)}
-                      {r.gps_lat !== null ? " · GPS" : ""}
+                      {r.gps_lat !== null && r.gps_lng !== null
+                        ? ` · ${Number(r.gps_lat).toFixed(4)}, ${Number(r.gps_lng).toFixed(4)}`
+                        : ""}
                     </span>
                   </div>
                 </li>
               ))}
-              {present.data?.length === 0 && (
+              {filteredPresent.length === 0 && (
                 <li className="py-6 text-sm text-muted-foreground">Waiting for students…</li>
               )}
             </ul>
@@ -263,21 +344,28 @@ function SessionPage() {
               <span>
                 Absent{" "}
                 <span className="ml-2 font-display text-xl text-muted-foreground">
-                  {absent.data?.length ?? 0}
+                  {filteredAbsent.length}
                 </span>
               </span>
             }
           >
             <ul className="max-h-[300px] divide-y overflow-y-auto">
-              {absent.data?.map((a) => (
+              {filteredAbsent.map((a) => (
                 <li key={a.student_id} className="py-2 text-sm">
-                  <div className="font-medium">{a.name}</div>
+                  <div className="font-medium">
+                    {a.name}
+                    {effectiveCourseFilter === "all" && courseOptions.length > 1 && a.course && (
+                      <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                        · {a.course}
+                      </span>
+                    )}
+                  </div>
                   <div className="font-mono text-xs text-muted-foreground">{a.enrollment_no}</div>
                 </li>
               ))}
-              {absent.data?.length === 0 && (
+              {filteredAbsent.length === 0 && (
                 <li className="py-4 text-sm text-muted-foreground">
-                  {present.data?.length
+                  {filteredPresent.length
                     ? "Everyone on the roster is present."
                     : "No students on this session's roster."}
                 </li>

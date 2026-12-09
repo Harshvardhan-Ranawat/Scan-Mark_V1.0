@@ -1,6 +1,6 @@
 import { pickString } from "@/lib/search";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, Loader2, MapPin, ShieldCheck, Smartphone } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Notice } from "@/components/AppShell";
 import { JoinSubject } from "@/components/JoinSubject";
 import { getDeviceHash, getDeviceToken } from "@/lib/device";
-import { getBrowserLocation } from "@/lib/geo";
+import { getBrowserLocation, type LocationResult } from "@/lib/geo";
 import { formatInZone } from "@/lib/export";
 import { LOW_ATTENDANCE_THRESHOLD } from "@/lib/config";
 import {
@@ -92,6 +92,7 @@ function CheckinPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tz, setTz] = useState("Asia/Kolkata");
+  const optionalLocRef = useRef<Promise<LocationResult> | null>(null);
 
   const returnPath = sessionId ? `/checkin?s=${sessionId}` : "/checkin";
 
@@ -149,6 +150,23 @@ function CheckinPage() {
     })().catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }, [sessionId, token, loadContext]);
 
+  const readyToMark =
+    !!info &&
+    info.is_open &&
+    !receipt &&
+    !!ctx?.is_student &&
+    !(ctx.missing_fields && ctx.missing_fields.length > 0) &&
+    ctx.enrolled !== false &&
+    ctx.device_status === "approved" &&
+    !!claim;
+
+  // Even when GPS geofencing is off, pre-fetch browser coordinates (best-effort) so
+  // attendance records and Excel/CSV exports still include each student's lat/long.
+  useEffect(() => {
+    if (!readyToMark || info.gps_required) return;
+    optionalLocRef.current ??= getBrowserLocation(6000);
+  }, [readyToMark, info?.gps_required]);
+
   async function markPresent() {
     if (!sessionId || !claim) return;
     setBusy(true);
@@ -162,6 +180,12 @@ function CheckinPage() {
           return;
         }
         location = { lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy };
+      } else {
+        const prefetched = optionalLocRef.current ? await optionalLocRef.current : null;
+        const loc = prefetched?.ok ? prefetched : await getBrowserLocation(4000);
+        if (loc.ok) {
+          location = { lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy };
+        }
       }
       const r = await performStudentCheckIn({
         data: { sessionId, claim: claim.claim, deviceToken: getDeviceToken(), location },

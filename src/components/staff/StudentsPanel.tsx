@@ -37,9 +37,8 @@ function AddStudent() {
       unwrap(
         await supabase
           .from("subjects")
-          .select("id, name, code, course, semester, teacher_id")
-          .ilike("course", programme!.name)
-          .order("course")
+          .select("id, name, code, course, courses, semester, teacher_id")
+          .contains("courses", [programme!.name])
           .order("semester")
           .order("name")
           .order("code"),
@@ -71,7 +70,7 @@ function AddStudent() {
             {
               enrollment_no: f.enrollment,
               name: f.name,
-              course: sub.course,
+              course: programme!.name,
               semester: sub.semester,
               subject_codes: sub.code,
             },
@@ -142,7 +141,7 @@ function AddStudent() {
             <option value="">Select…</option>
             {subjects.data?.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.code} · {s.name} ({s.course}, sem {s.semester})
+                {s.code} · {s.name} (sem {s.semester})
               </option>
             ))}
           </select>

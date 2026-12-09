@@ -5,6 +5,7 @@ import { ChevronDown, KeyRound, Play, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { AppShell, Card, Notice, RequireRole } from "@/components/AppShell";
+import { ExportButtons } from "@/components/ExportButtons";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -99,7 +100,18 @@ function FacultyTabs() {
   );
 }
 
-type Subject = { id: string; name: string; code: string; course: string; semester: string };
+type Subject = {
+  id: string;
+  name: string;
+  code: string;
+  course: string;
+  courses: string[];
+  semester: string;
+};
+
+function subjectCoursesOf(s: Pick<Subject, "course" | "courses">): string[] {
+  return s.courses?.length ? s.courses : s.course ? [s.course] : [];
+}
 
 function FacultyDashboard() {
   const me = useMe();
@@ -122,7 +134,7 @@ function FacultyDashboard() {
       unwrap(
         await supabase
           .from("subjects")
-          .select("id, name, code, course, semester")
+          .select("id, name, code, course, courses, semester")
           .eq("teacher_id", uid!)
           .order("course")
           .order("semester")
@@ -158,7 +170,9 @@ function FacultyDashboard() {
   }, [subjects.data]);
   const courseOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const sub of allSubjects) counts.set(sub.course, (counts.get(sub.course) ?? 0) + 1);
+    for (const sub of allSubjects) {
+      for (const c of subjectCoursesOf(sub)) counts.set(c, (counts.get(c) ?? 0) + 1);
+    }
     const ordered: { name: string; count: number }[] = [];
     for (const p of PROGRAMMES) {
       const count = counts.get(p.name);
@@ -182,7 +196,7 @@ function FacultyDashboard() {
     () =>
       effectiveCourseFilter === "all"
         ? allSubjects
-        : allSubjects.filter((s) => s.course === effectiveCourseFilter),
+        : allSubjects.filter((s) => subjectCoursesOf(s).includes(effectiveCourseFilter)),
     [allSubjects, effectiveCourseFilter],
   );
   const subjectById = useMemo(() => new Map(allSubjects.map((s) => [s.id, s])), [allSubjects]);
@@ -190,7 +204,9 @@ function FacultyDashboard() {
     (s) =>
       s.teacher_id === uid &&
       (effectiveCourseFilter === "all" ||
-        subjectById.get(s.subject_id)?.course === effectiveCourseFilter),
+        subjectCoursesOf(subjectById.get(s.subject_id) ?? { course: "", courses: [] }).includes(
+          effectiveCourseFilter,
+        )),
   );
 
   return (
@@ -253,29 +269,59 @@ function FacultyDashboard() {
           <ul className="divide-y text-sm">
             {mine.slice(0, 30).map((s) => {
               const subMeta = subjectById.get(s.subject_id);
+              const courses = subMeta ? subjectCoursesOf(subMeta) : [];
+              const displayCourses =
+                effectiveCourseFilter === "all" ? courses : [effectiveCourseFilter];
               return (
-                <li key={s.id} className="flex items-center justify-between gap-2 py-2.5">
-                  <div>
-                    <Link
-                      to="/session/$id"
-                      params={{ id: s.id }}
-                      className="font-medium hover:underline"
-                    >
-                      {s.subject_name}{" "}
-                      <span className="text-muted-foreground">
-                        ({s.subject_code}
-                        {subMeta ? ` · ${subMeta.course}` : ""})
+                <li key={s.id} className="space-y-2 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <Link
+                        to="/session/$id"
+                        params={{ id: s.id }}
+                        className="font-medium hover:underline"
+                      >
+                        {s.subject_name}{" "}
+                        <span className="text-muted-foreground">
+                          ({s.subject_code}
+                          {courses.length ? ` · ${courses.join(", ")}` : ""})
+                        </span>
+                      </Link>
+                      <div className="text-xs text-muted-foreground">
+                        {formatInZone(s.started_at, tz)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="tabular-nums">
+                        {s.present_count}/{s.roster_count}
                       </span>
-                    </Link>
-                    <div className="text-xs text-muted-foreground">
-                      {formatInZone(s.started_at, tz)}
+                      <StatusBadge status={s.status} />
                     </div>
                   </div>
-                  <div className="flex items-center gap-3">
-                    <span className="tabular-nums">
-                      {s.present_count}/{s.roster_count}
-                    </span>
-                    <StatusBadge status={s.status} />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {courses.length > 1 && (
+                      <div className="flex flex-wrap gap-1">
+                        {courses.map((c) => (
+                          <Button
+                            key={c}
+                            size="sm"
+                            variant="secondary"
+                            className="h-7 px-2 text-xs"
+                            asChild
+                          >
+                            <Link to="/session/$id" params={{ id: s.id }} search={{ course: c }}>
+                              View {c}
+                            </Link>
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                    <ExportButtons
+                      sessionId={s.id}
+                      baseName={`${s.subject_code}-${s.started_at.slice(0, 10)}`}
+                      courses={displayCourses}
+                      compact
+                    />
                   </div>
                 </li>
               );
@@ -517,15 +563,14 @@ function NewSubject({
       setErr("Select at least one course / stream.");
       return;
     }
-    const { error } = await supabase.from("subjects").insert(
-      f.courses.map((course) => ({
-        teacher_id: teacherId,
-        name: f.name,
-        code: f.code,
-        course,
-        semester: f.semester,
-      })),
-    );
+    const { error } = await supabase.from("subjects").insert({
+      teacher_id: teacherId,
+      name: f.name,
+      code: f.code,
+      course: f.courses.join(", "),
+      courses: f.courses,
+      semester: f.semester,
+    });
     if (error) {
       setErr(
         error.code === "23505"
@@ -590,8 +635,8 @@ function NewSubject({
         <fieldset>
           <legend className="text-sm font-medium">Course / stream</legend>
           <p className="mb-2 text-xs text-muted-foreground">
-            Select every programme for this subject. A separate subject will be created for each
-            selected course.
+            Select one or more programmes for this subject. One shared QR session works for all
+            selected courses, with separate per-course attendance views and Excel exports.
           </p>
           <Popover open={courseMenuOpen} onOpenChange={setCourseMenuOpen}>
             <PopoverTrigger asChild>

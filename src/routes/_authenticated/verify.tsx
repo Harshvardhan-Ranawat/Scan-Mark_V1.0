@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useMe, unwrap } from "@/lib/auth";
 import { useSettings } from "@/lib/settings";
+import { PROGRAMMES } from "@/lib/config";
 import { formatInZone, type ExportRow } from "@/lib/export";
 import { compareExport, type ExportDiff } from "@/lib/export-verify";
 import { blockHash, recordHash } from "@/lib/ledger-verify";
@@ -307,6 +308,7 @@ function RecordVerify({ initial }: { initial: string | undefined }) {
 
 function CsvVerify() {
   const [sessionId, setSessionId] = useState("");
+  const [courseFilter, setCourseFilter] = useState("all");
   const [diff, setDiff] = useState<ExportDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sessions = useQuery({
@@ -327,7 +329,12 @@ function CsvVerify() {
       setError(r.message);
       return;
     }
-    setDiff(compareExport(await file.text(), r.rows as unknown as ExportRow[], r.timeZone));
+    const allRows = r.rows as unknown as ExportRow[];
+    const scoped =
+      courseFilter === "all"
+        ? allRows
+        : allRows.filter((row) => (row.student_course ?? "") === courseFilter);
+    setDiff(compareExport(await file.text(), scoped, r.timeZone));
   }
 
   return (
@@ -349,6 +356,22 @@ function CsvVerify() {
             {sessions.data?.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.subject_code} · {formatInZone(s.started_at, tz)} · {s.status}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="csv-course">Course filter (for per-course CSV exports)</Label>
+          <select
+            id="csv-course"
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+            value={courseFilter}
+            onChange={(e) => setCourseFilter(e.target.value)}
+          >
+            <option value="all">All courses in session</option>
+            {PROGRAMMES.map((p) => (
+              <option key={p.code} value={p.name}>
+                {p.name}
               </option>
             ))}
           </select>
